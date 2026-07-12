@@ -1,74 +1,187 @@
-from fastapi import FastAPI, APIRouter
+import os
+import uuid
+import asyncio
+import logging
+from pathlib import Path
+from datetime import datetime, timezone
+from typing import List, Optional
+
+from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-import os
-import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
-from datetime import datetime, timezone
+from pydantic import BaseModel, Field
+import pandas as pd
 
+import market_data
+import kronos_service
+import signals as signal_engine
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
+app = FastAPI(title="Kronos Signal Engine")
 api_router = APIRouter(prefix="/api")
 
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+# ---------- Models ----------
+class ForecastRequest(BaseModel):
+    symbol: str
+    interval: str = "1h"
+    lookback: int = 200
+    pred_len: int = 24
+    T: float = 1.0
+    top_p: float = 0.9
+    sample_count: int = 10
+    threshold_pct: float = 1.0
 
-# Add your routes to the router instead of directly to app
+
+class BacktestRequest(BaseModel):
+    symbol: str
+    interval: str = "1h"
+    lookback: int = 200
+    pred_len: int = 24
+    T: float = 1.0
+    top_p: float = 0.9
+    sample_count: int = 6
+    threshold_pct: float = 1.0
+    eval_points: int = 6
+
+
+class WatchItem(BaseModel):
+    symbol: str
+
+
+# ---------- Routes ----------
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Kronos Signal Engine", "model": "Kronos-mini (4.1M)", "device": kronos_service.DEVICE}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+@api_router.get("/assets")
+async def get_assets():
+    return {"assets": market_data.ASSETS, "intervals": list(market_data.INTERVALS.keys())}
 
-# Include the router in the main app
+
+@api_router.get("/candles")
+async def get_candles(symbol: str, interval: str = "1h", limit: int = 300):
+    try:
+        candles = await run_in_threadpool(market_data.get_candles, symbol, limit, interval)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not candles:
+        raise HTTPException(status_code=404, detail="No candles returned for this symbol/interval")
+    return {"symbol": symbol, "interval": interval, "candles": candles}
+
+
+def _run_forecast(req: ForecastRequest):
+    candles = market_data.get_candles(req.symbol, limit=req.lookback + 5, interval=req.interval)
+    df = market_data.candles_to_df(candles)
+    if len(df) < 30:
+        raise ValueError("Insufficient historical data")
+    window = df.tail(req.lookback)
+    x_df = window[["open", "high", "low", "close", "volume"]].reset_index(drop=True)
+    x_ts = pd.Series(window["timestamps"].values)
+    last_ts = window["timestamps"].iloc[-1]
+    last_close = float(window["close"].iloc[-1])
+    y_ts = market_data.future_timestamps(last_ts, req.pred_len, req.interval)
+
+    fc = kronos_service.forecast(
+        x_df, x_ts, y_ts, req.pred_len,
+        T=req.T, top_p=req.top_p, sample_count=req.sample_count,
+    )
+    sig = signal_engine.build_signal(last_close, fc, req.threshold_pct)
+    history = [
+        {"timestamp": r["timestamp"], "open": r["open"], "high": r["high"],
+         "low": r["low"], "close": r["close"], "volume": r["volume"]}
+        for r in candles[-req.lookback:]
+    ]
+    return fc, sig, history
+
+
+@api_router.post("/forecast")
+async def create_forecast(req: ForecastRequest):
+    try:
+        fc, sig, history = await run_in_threadpool(_run_forecast, req)
+    except Exception as e:
+        logger.exception("forecast failed")
+        raise HTTPException(status_code=400, detail=str(e))
+
+    record = {
+        "id": str(uuid.uuid4()),
+        "symbol": req.symbol,
+        "interval": req.interval,
+        "params": req.model_dump(),
+        "signal": sig,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.forecasts.insert_one({**record})
+
+    return {
+        "id": record["id"],
+        "symbol": req.symbol,
+        "interval": req.interval,
+        "history": history,
+        "forecast": fc,
+        "signal": sig,
+        "created_at": record["created_at"],
+    }
+
+
+@api_router.post("/backtest")
+async def run_backtest(req: BacktestRequest):
+    try:
+        result = await run_in_threadpool(
+            signal_engine.run_backtest, req.symbol, req.interval, req.lookback,
+            req.pred_len, req.T, req.top_p, req.sample_count, req.threshold_pct, req.eval_points,
+        )
+    except Exception as e:
+        logger.exception("backtest failed")
+        raise HTTPException(status_code=400, detail=str(e))
+    return result
+
+
+@api_router.get("/forecasts")
+async def recent_forecasts(limit: int = 20):
+    docs = await db.forecasts.find({}, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    return {"forecasts": docs}
+
+
+@api_router.get("/watchlist")
+async def get_watchlist():
+    docs = await db.watchlist.find({}, {"_id": 0}).to_list(100)
+    return {"watchlist": docs}
+
+
+@api_router.post("/watchlist")
+async def add_watch(item: WatchItem):
+    if item.symbol not in market_data.ASSET_MAP:
+        raise HTTPException(status_code=400, detail="Unknown symbol")
+    existing = await db.watchlist.find_one({"symbol": item.symbol})
+    if existing:
+        return {"symbol": item.symbol, "status": "exists"}
+    asset = market_data.ASSET_MAP[item.symbol]
+    doc = {"id": str(uuid.uuid4()), "symbol": item.symbol, "name": asset["name"],
+           "type": asset["type"], "added_at": datetime.now(timezone.utc).isoformat()}
+    await db.watchlist.insert_one({**doc})
+    return {**doc, "status": "added"}
+
+
+@api_router.delete("/watchlist/{symbol}")
+async def remove_watch(symbol: str):
+    await db.watchlist.delete_one({"symbol": symbol})
+    return {"symbol": symbol, "status": "removed"}
+
+
 app.include_router(api_router)
-
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -77,12 +190,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

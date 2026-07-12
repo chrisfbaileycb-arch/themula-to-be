@@ -1,0 +1,58 @@
+{
+  "summary": "Comprehensive backend + frontend testing of the Kronos Signal Engine. 11/11 pytest backend tests PASS (health, assets, candles crypto/stock/invalid, forecast BTC/AAPL, backtest BTC with light params, watchlist CRUD, recent forecasts). Frontend loads cleanly, asset selection + candles + forecast + signal card + copy-signal button all work. BLOCKER on backtest tab: default frontend backtest params (lookback=200, pred_len=24, sample_count=up to 8, eval_points=6) take ~52-70s of real Kronos CPU inference and the preview ingress caps at 60s (verified: returns HTTP 502 after 60s while backend still returns 200 when called locally in ~52s).",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/backtest",
+        "issue": "With default UI params (lookback=200, pred_len=24, sample_count=8, eval_points=6), backend takes ~52-70s of CPU inference. The Kubernetes preview ingress cuts the connection at exactly 60s with HTTP 502. Direct localhost:8001 same call returns 200 in ~52s, confirming ingress timeout, not a backend bug. Users on the deployed URL will always see 502 for a default backtest.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {
+        "flow": "Backtest tab -> Run backtest",
+        "issue": "Frontend fires POST /api/backtest with heavy defaults (sample_count=Math.min(8) x eval_points=6 x pred_len=24 x lookback=200). Preview ingress 60s cap => 502 => toast 'Backtest failed'. UI subtext says '~40s' but real time is 52-70s.",
+        "affected_selectors": ["[data-testid='run-backtest-btn']", "[data-testid='backtest-result']"]
+      }
+    ],
+    "design_issues": [
+      {
+        "screen": "Chart on first mount",
+        "issues": ["Recharts logs 'The width(-1) and height(-1) of chart should be greater than 0' briefly during initial mount before data resolves. Cosmetic only, chart renders correctly once candles arrive."]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "MUST fix: reduce BacktestPanel default params so total inference fits well under the 60s ingress cap. Recommended: eval_points=4, sample_count=Math.min(params.sample_count, 4), and either cap pred_len to 12 for backtest or use lookback=120 in the backtest call. Confirmed pytest run at (lookback=120, pred_len=12, sample_count=4, eval_points=4) completes in ~12s.",
+    "Alternative: switch backtest to an async job pattern (POST returns job_id, GET /api/backtest/{id} polls) so long CPU runs are not bound to a single HTTP request lifetime.",
+    "Update BacktestPanel copy: currently says 'this can take ~40s' — real time is 40-70s+; either bring the params down or update the copy.",
+    "Minor: fix Recharts width(-1)/height(-1) initial-render warning by wrapping the chart in a container with defined min-height or gating render on candles.length>0."
+  ],
+  "critical_code_review_comments": [
+    "server.py: /api/forecast returns model.dump() with T/top_p etc unchanged; solid. Good use of run_in_threadpool for CPU-bound Kronos calls.",
+    "server.py: on remove_watch, no check if symbol existed — always returns 200 'removed'. Not strictly a bug but 404 would be more RESTful.",
+    "signals.py run_backtest computes SELL as (1 - realised_ret) which is a proxy short; for signals purely paper this is fine but should be documented in UI (currently only in code comment).",
+    "kronos_service.py: uses a threading.Lock for lazy load — correct; and DEVICE hardcoded to cpu — acceptable given hardware constraint.",
+    "BacktestPanel.jsx hardcodes eval_points=6 and clamps sample_count to 8 — this is the direct cause of the ingress timeout. Should be lowered.",
+    "App.js: onAddWatch and onRemoveWatch have no data-testid on the buttons that live in Watchlist.jsx (not viewed); if these need to be tested by automation later, add data-testid there too."
+  ],
+  "updated_files": [
+    "/app/backend/tests/backend_test.py (created)",
+    "/app/backend/tests/__init__.py (created)"
+  ],
+  "success_rate": {"backend": "100% (11/11 pytest)", "frontend": "80% (chart, forecast, signal, copy button all work; backtest blocked by ingress timeout with default params)"},
+  "test_credentials": "n/a - app is unauthenticated by design",
+  "seed_data_creation": "Watchlist test adds/removes ETH; cleaned up after each run.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend pytest suite at /app/backend/tests/backend_test.py — run with `python -m pytest tests/backend_test.py -n 0 -v` (the pytest.ini enforces xdist -n 2 loadscope which is fine for full run too, but Kronos model loads once per worker so serial `-n 0` is ~30% faster overall). Public URL for e2e is REACT_APP_BACKEND_URL from /app/frontend/.env. Real Kronos inference times observed: forecast ~4s (warm), backtest with (120,12,4,4)=12s, backtest with UI defaults (200,24,8,6)=52-70s. Preview ingress hard limit = 60s (verified via curl HTTP 502 at exactly real 60s). Frontend backtest defaults MUST be reduced or the request must be made async.",
+  "rca of the issue": "Frontend BacktestPanel POSTs /api/backtest with lookback=200, pred_len=24, sample_count=Math.min(user_selected, 8), eval_points=6. On CPU this executes 6 Kronos inferences each generating 24 steps for 8 sample paths => roughly 52-70s. Cloud ingress (nginx / envoy in front of the pod) enforces a 60s idle/read timeout and terminates the TCP stream with HTTP 502 while the backend continues. Reproduction: `curl -X POST <public>/api/backtest -d '{lookback:200,pred_len:24,sample_count:8,eval_points:6,...}'` -> 502 at 60s. Same payload against http://localhost:8001 completes with 200 in ~52s. Mitigation options: (a) reduce params on the frontend to match the pytest values (lookback=120, pred_len=12, sample_count=4, eval_points=4) which finish in ~12s; (b) turn backtest into a background task with polling; (c) both."
+}

@@ -1,0 +1,107 @@
+"""Market data ingestion.
+
+Crypto  -> Binance public REST klines (no API key)
+Equities -> yfinance
+Both are normalised to a common OHLCV candle schema:
+  {timestamp(iso), open, high, low, close, volume}
+"""
+import time
+from datetime import datetime, timezone
+import requests
+import pandas as pd
+import yfinance as yf
+
+BINANCE_BASE = "https://api.binance.us/api/v3/klines"
+
+# Supported universe shown in the UI
+ASSETS = [
+    {"symbol": "BTC", "name": "Bitcoin", "type": "crypto", "pair": "BTCUSDT"},
+    {"symbol": "ETH", "name": "Ethereum", "type": "crypto", "pair": "ETHUSDT"},
+    {"symbol": "SOL", "name": "Solana", "type": "crypto", "pair": "SOLUSDT"},
+    {"symbol": "BNB", "name": "BNB", "type": "crypto", "pair": "BNBUSDT"},
+    {"symbol": "XRP", "name": "XRP", "type": "crypto", "pair": "XRPUSDT"},
+    {"symbol": "DOGE", "name": "Dogecoin", "type": "crypto", "pair": "DOGEUSDT"},
+    {"symbol": "ADA", "name": "Cardano", "type": "crypto", "pair": "ADAUSDT"},
+    {"symbol": "AAPL", "name": "Apple", "type": "stock", "pair": "AAPL"},
+    {"symbol": "MSFT", "name": "Microsoft", "type": "stock", "pair": "MSFT"},
+    {"symbol": "GOOGL", "name": "Alphabet", "type": "stock", "pair": "GOOGL"},
+    {"symbol": "AMZN", "name": "Amazon", "type": "stock", "pair": "AMZN"},
+    {"symbol": "NVDA", "name": "NVIDIA", "type": "stock", "pair": "NVDA"},
+    {"symbol": "TSLA", "name": "Tesla", "type": "stock", "pair": "TSLA"},
+    {"symbol": "META", "name": "Meta Platforms", "type": "stock", "pair": "META"},
+    {"symbol": "SPY", "name": "S&P 500 ETF", "type": "stock", "pair": "SPY"},
+]
+ASSET_MAP = {a["symbol"]: a for a in ASSETS}
+
+# interval -> (binance code, yfinance interval, yfinance period, pandas freq)
+INTERVALS = {
+    "15m": ("15m", "15m", "60d", "15min"),
+    "1h": ("1h", "1h", "730d", "1h"),
+    "4h": ("4h", "1h", "730d", "4h"),   # yfinance has no 4h; resampled from 1h
+    "1d": ("1d", "1d", "5y", "1D"),
+}
+
+
+def _binance_klines(pair, interval, limit):
+    b_code = INTERVALS[interval][0]
+    # Binance has no native 4h? it does: 4h exists. Use it directly.
+    params = {"symbol": pair, "interval": b_code, "limit": min(limit, 1000)}
+    r = requests.get(BINANCE_BASE, params=params, timeout=20)
+    r.raise_for_status()
+    rows = r.json()
+    out = []
+    for k in rows:
+        out.append({
+            "timestamp": datetime.fromtimestamp(k[0] / 1000, tz=timezone.utc).isoformat(),
+            "open": float(k[1]), "high": float(k[2]), "low": float(k[3]),
+            "close": float(k[4]), "volume": float(k[5]),
+        })
+    return out
+
+
+def _yf_candles(symbol, interval, limit):
+    yf_int, yf_period = INTERVALS[interval][1], INTERVALS[interval][2]
+    tk = yf.Ticker(symbol)
+    hist = tk.history(period=yf_period, interval=yf_int, auto_adjust=False)
+    if hist.empty:
+        return []
+    hist = hist.dropna()
+    if interval == "4h":
+        hist = hist.resample("4h").agg({
+            "Open": "first", "High": "max", "Low": "min", "Close": "last", "Volume": "sum"
+        }).dropna()
+    hist = hist.tail(limit)
+    out = []
+    for ts, row in hist.iterrows():
+        ts_utc = ts.tz_convert("UTC") if ts.tzinfo else ts.tz_localize("UTC")
+        out.append({
+            "timestamp": ts_utc.isoformat(),
+            "open": float(row["Open"]), "high": float(row["High"]),
+            "low": float(row["Low"]), "close": float(row["Close"]),
+            "volume": float(row["Volume"]),
+        })
+    return out
+
+
+def get_candles(symbol, limit=300, interval="1h"):
+    asset = ASSET_MAP.get(symbol)
+    if asset is None:
+        raise ValueError(f"Unknown symbol {symbol}")
+    if interval not in INTERVALS:
+        raise ValueError(f"Unsupported interval {interval}")
+    if asset["type"] == "crypto":
+        return _binance_klines(asset["pair"], interval, limit)
+    return _yf_candles(asset["pair"], interval, limit)
+
+
+def candles_to_df(candles):
+    df = pd.DataFrame(candles)
+    df["timestamps"] = pd.to_datetime(df["timestamp"])
+    return df
+
+
+def future_timestamps(last_ts, pred_len, interval):
+    freq = INTERVALS[interval][3]
+    start = pd.to_datetime(last_ts)
+    rng = pd.date_range(start=start, periods=pred_len + 1, freq=freq)[1:]
+    return pd.Series(rng)

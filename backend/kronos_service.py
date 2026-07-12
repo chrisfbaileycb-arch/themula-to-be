@@ -1,0 +1,171 @@
+"""Kronos inference layer.
+
+Loads the real Kronos-mini foundation model (NeoQuasar/Kronos-mini) + its
+Binary Spherical Quantization tokenizer (NeoQuasar/Kronos-Tokenizer-2k) from the
+HuggingFace Hub and runs autoregressive forecasting on OHLCV candles.
+
+Unlike the vanilla KronosPredictor (which averages all sampled paths into one),
+this service keeps every sampled path so we can build a confidence band and a
+coarse-trend vs fine-detail visualisation.
+"""
+import threading
+import numpy as np
+import pandas as pd
+import torch
+
+from kronos_model import Kronos, KronosTokenizer, KronosPredictor
+from kronos_model.kronos import sample_from_logits, calc_time_stamps
+
+TOKENIZER_REPO = "NeoQuasar/Kronos-Tokenizer-2k"
+MODEL_REPO = "NeoQuasar/Kronos-mini"
+DEVICE = "cpu"
+MAX_CONTEXT = 512
+CLIP = 5
+
+_predictor = None
+_lock = threading.Lock()
+
+
+def get_predictor():
+    """Lazily load the model once and cache it (thread-safe)."""
+    global _predictor
+    if _predictor is None:
+        with _lock:
+            if _predictor is None:
+                tok = KronosTokenizer.from_pretrained(TOKENIZER_REPO)
+                mdl = Kronos.from_pretrained(MODEL_REPO)
+                _predictor = KronosPredictor(mdl, tok, device=DEVICE, max_context=MAX_CONTEXT, clip=CLIP)
+    return _predictor
+
+
+@torch.no_grad()
+def _ar_inference_paths(tokenizer, model, x, x_stamp, y_stamp, max_context, pred_len,
+                        clip=5, T=1.0, top_k=0, top_p=0.9, sample_count=1):
+    """Autoregressive inference that returns EVERY sampled path (no averaging).
+
+    Mirrors kronos_model.kronos.auto_regressive_inference but returns an array of
+    shape (sample_count, seq_len, features) for a single input series.
+    """
+    x = torch.clip(x, -clip, clip)
+    device = x.device
+    x = x.unsqueeze(1).repeat(1, sample_count, 1, 1).reshape(-1, x.size(1), x.size(2)).to(device)
+    x_stamp = x_stamp.unsqueeze(1).repeat(1, sample_count, 1, 1).reshape(-1, x_stamp.size(1), x_stamp.size(2)).to(device)
+    y_stamp = y_stamp.unsqueeze(1).repeat(1, sample_count, 1, 1).reshape(-1, y_stamp.size(1), y_stamp.size(2)).to(device)
+
+    x_token = tokenizer.encode(x, half=True)
+    initial_seq_len = x.size(1)
+    batch_size = x_token[0].size(0)
+    total_seq_len = initial_seq_len + pred_len
+    full_stamp = torch.cat([x_stamp, y_stamp], dim=1)
+
+    generated_pre = x_token[0].new_empty(batch_size, pred_len)
+    generated_post = x_token[1].new_empty(batch_size, pred_len)
+
+    pre_buffer = x_token[0].new_zeros(batch_size, max_context)
+    post_buffer = x_token[1].new_zeros(batch_size, max_context)
+    buffer_len = min(initial_seq_len, max_context)
+    if buffer_len > 0:
+        start_idx = max(0, initial_seq_len - max_context)
+        pre_buffer[:, :buffer_len] = x_token[0][:, start_idx:start_idx + buffer_len]
+        post_buffer[:, :buffer_len] = x_token[1][:, start_idx:start_idx + buffer_len]
+
+    for i in range(pred_len):
+        current_seq_len = initial_seq_len + i
+        window_len = min(current_seq_len, max_context)
+        if current_seq_len <= max_context:
+            input_tokens = [pre_buffer[:, :window_len], post_buffer[:, :window_len]]
+        else:
+            input_tokens = [pre_buffer, post_buffer]
+
+        context_end = current_seq_len
+        context_start = max(0, context_end - max_context)
+        current_stamp = full_stamp[:, context_start:context_end, :].contiguous()
+
+        s1_logits, context = model.decode_s1(input_tokens[0], input_tokens[1], current_stamp)
+        s1_logits = s1_logits[:, -1, :]
+        sample_pre = sample_from_logits(s1_logits, temperature=T, top_k=top_k, top_p=top_p, sample_logits=True)
+
+        s2_logits = model.decode_s2(context, sample_pre)
+        s2_logits = s2_logits[:, -1, :]
+        sample_post = sample_from_logits(s2_logits, temperature=T, top_k=top_k, top_p=top_p, sample_logits=True)
+
+        generated_pre[:, i] = sample_pre.squeeze(-1)
+        generated_post[:, i] = sample_post.squeeze(-1)
+
+        if current_seq_len < max_context:
+            pre_buffer[:, current_seq_len] = sample_pre.squeeze(-1)
+            post_buffer[:, current_seq_len] = sample_post.squeeze(-1)
+        else:
+            pre_buffer.copy_(torch.roll(pre_buffer, shifts=-1, dims=1))
+            post_buffer.copy_(torch.roll(post_buffer, shifts=-1, dims=1))
+            pre_buffer[:, -1] = sample_pre.squeeze(-1)
+            post_buffer[:, -1] = sample_post.squeeze(-1)
+
+    full_pre = torch.cat([x_token[0], generated_pre], dim=1)
+    full_post = torch.cat([x_token[1], generated_post], dim=1)
+    context_start = max(0, total_seq_len - max_context)
+    input_tokens = [
+        full_pre[:, context_start:total_seq_len].contiguous(),
+        full_post[:, context_start:total_seq_len].contiguous(),
+    ]
+    z = tokenizer.decode(input_tokens, half=True)
+    z = z.reshape(-1, sample_count, z.size(1), z.size(2))  # (1, sample_count, seq, feat)
+    preds = z.cpu().numpy()[0]  # (sample_count, seq, feat)
+    return preds[:, -pred_len:, :]
+
+
+def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10):
+    """Run Kronos and return all sampled OHLCV paths.
+
+    Returns a dict with the median path plus percentile bands for `close`.
+    """
+    predictor = get_predictor()
+    price_cols = ['open', 'high', 'low', 'close']
+    vol_col, amt_col = 'volume', 'amount'
+
+    df = df.copy()
+    if vol_col not in df.columns:
+        df[vol_col] = 0.0
+    if amt_col not in df.columns:
+        df[amt_col] = df[vol_col] * df[price_cols].mean(axis=1)
+
+    x = df[price_cols + [vol_col, amt_col]].values.astype(np.float32)
+    x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
+    x_norm = np.clip((x - x_mean) / (x_std + 1e-5), -CLIP, CLIP)
+
+    x_stamp = calc_time_stamps(x_timestamp).values.astype(np.float32)
+    y_stamp = calc_time_stamps(y_timestamp).values.astype(np.float32)
+
+    x_t = torch.from_numpy(x_norm[np.newaxis, :]).to(DEVICE)
+    xs_t = torch.from_numpy(x_stamp[np.newaxis, :]).to(DEVICE)
+    ys_t = torch.from_numpy(y_stamp[np.newaxis, :]).to(DEVICE)
+
+    paths = _ar_inference_paths(
+        predictor.tokenizer, predictor.model, x_t, xs_t, ys_t,
+        MAX_CONTEXT, pred_len, CLIP, T, top_k, top_p, sample_count,
+    )  # (sample_count, pred_len, feat)
+
+    paths = paths * (x_std + 1e-5) + x_mean  # denormalise
+
+    close_idx = price_cols.index('close')
+    close_paths = paths[:, :, close_idx]  # (sample_count, pred_len)
+
+    median = np.median(paths, axis=0)  # (pred_len, feat)
+    close_median = np.median(close_paths, axis=0)
+    close_p10 = np.percentile(close_paths, 10, axis=0)
+    close_p90 = np.percentile(close_paths, 90, axis=0)
+
+    return {
+        'timestamps': [ts.isoformat() for ts in y_timestamp],
+        'median': {
+            'open': median[:, 0].tolist(),
+            'high': median[:, 1].tolist(),
+            'low': median[:, 2].tolist(),
+            'close': median[:, 3].tolist(),
+            'volume': median[:, 4].tolist(),
+        },
+        'close_p10': close_p10.tolist(),
+        'close_p90': close_p90.tolist(),
+        'close_paths': close_paths.tolist(),
+        'sample_count': int(sample_count),
+    }
