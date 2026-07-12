@@ -1,0 +1,117 @@
+{
+  "theme": "Light Modern Fintech",
+  "archetype": "SWISS & HIGH-CONTRAST",
+  "typography": {
+    "font_family": {
+      "heading": "Manrope, sans-serif",
+      "body": "Manrope, sans-serif",
+      "mono": "'JetBrains Mono', monospace"
+    },
+    "scale": {
+      "h1": "text-3xl md:text-4xl tracking-tight font-light text-gray-900",
+      "h2": "text-2xl md:text-3xl tracking-tight font-medium text-gray-900",
+      "h3": "text-xl font-medium text-gray-800",
+      "body": "text-sm text-gray-600 leading-relaxed",
+      "data": "font-mono text-sm tracking-tight",
+      "label": "text-xs font-semibold uppercase tracking-[0.2em] text-gray-500"
+    },
+    "instructions": "Use Manrope for UI elements to provide a clean tech-forward look. Use JetBrains Mono exclusively for pricing, percentages, ticker symbols, target prices, and quantitative data. Never use Inter."
+  },
+  "colors": {
+    "background": {
+      "primary": "#FFFFFF",
+      "secondary": "#FAFAFA",
+      "tertiary": "#F3F4F6",
+      "disclaimer": "#FEF3C7"
+    },
+    "text": {
+      "primary": "#111827",
+      "secondary": "#4B5563",
+      "tertiary": "#9CA3AF",
+      "disclaimer": "#92400E"
+    },
+    "accent": {
+      "brand": "#0F172A",
+      "interactive": "#2563EB",
+      "buy_green": "#059669",
+      "sell_red": "#DC2626",
+      "hold_gray": "#6B7280",
+      "band_fill": "rgba(37, 99, 235, 0.08)"
+    },
+    "instructions": "Rely on pure white backgrounds with 1px gray borders rather than drop shadows. Saturated colors (Green/Red) MUST ONLY be used for financial status or signals."
+  },
+  "layouts": {
+    "strategy": "High Density Grid (For Dashboards/Analytics)",
+    "container": "grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 p-4 lg:p-6 bg-white min-h-screen",
+    "sidebar": "col-span-1 lg:col-span-3 border border-gray-200 bg-gray-50",
+    "main_chart": "col-span-1 lg:col-span-6 border border-gray-200 bg-white",
+    "signal_panel": "col-span-1 lg:col-span-3 border border-gray-200 bg-white flex flex-col",
+    "instructions": "Use optical alignment. Apply 'border-collapse' logic: adjacent panels use crisp borders to create a highly technical, flush 'trading terminal' feel. Every pixel utilized. Use h-full to stretch items."
+  },
+  "spacing": {
+    "scale": "p-1, p-2, p-4, p-6, p-8",
+    "instructions": "Use tight spacing (gap-4) for data-heavy dashboard grid to ensure scanability, but pad inner containers generously (p-6) so numbers do not touch borders."
+  },
+  "components": {
+    "chart_panel": "Cardless wrapper with sharp corners. Pure white background. The Kronos forecast overlay should use a dashed brand-colored line for 'coarse trend' and a soft, semi-transparent area polygon (band_fill) for the 'confidence band'.",
+    "signal_card": "Sharp corners (rounded-none or rounded-sm). High-contrast typography. For 'BUY' signals, use strong green text or border. The 'Copy Signal' button should be stark black with white text, transforming on hover.",
+    "control_sliders": "Custom range inputs or Shadcn sliders styled with sharp edges. Accent color is dark brand (#0F172A). Label them clearly with Mono font values (e.g., T=0.7, n=50).",
+    "disclaimer_banner": "Fixed prominently at the very top. Background: yellow-50, border-b yellow-200, text yellow-800. Must state 'Not financial advice - Mixed live performance' clearly.",
+    "asset_selector": "Searchable dropdown. Include Mono tickers (e.g., BTC/USD) left-aligned.",
+    "watchlist": "Compact list format. Mono font for prices. Red/Green text for 24h change. No horizontal borders between rows; use subtle hover:bg-gray-100.",
+    "tabs": "Minimalist tabs. No pill backgrounds. Use an active bottom border (2px solid #0F172A) for the selected tab and gray text for inactive."
+  },
+  "visual_enhancers": {
+    "surfaces": "Grid Borders (Technical Look). Expose the skeleton. No glassmorphism. Flat, solid backgrounds only.",
+    "borders": "1px solid border-gray-200 for almost all containers to ground the UI.",
+    "shadows": "Minimal. Use shadow-sm only on floating elements like popovers or dropdowns."
+  },
+  "motion": {
+    "hover_states": "Buttons must have explicit hover states (e.g., hover:bg-gray-800 hover:text-white). Watchlist rows should have subtle background shifts on hover.",
+    "transitions": "Use 'transition-colors duration-200 ease-in-out'. Do NOT use 'transition-all'.",
+    "micro_interactions": "The 'Copy Signal' button should have an active click state (scale-95) and trigger a sonner toast."
+  },
+  "accessibility": {
+    "contrast": "Ensure Mono font data passes AA contrast. Do not use light gray text for crucial figures.",
+    "focus": "focus:outline-none focus:ring-2 focus:ring-brand focus:border-transparent.",
+    "testing": "All interactive elements MUST include 'data-testid' (e.g., data-testid='copy-signal-btn', data-testid='asset-search-input')."
+  },
+  "media": {
+    "image_urls": {
+      "user_avatar": {
+        "url": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzZ8MHwxfHNlYXJjaHwxfHxhdmF0YXIlMjBwcm9mZXNzaW9uYWwlMjBwb3J0cmFpdHxlbnwwfHx8fDE3ODM4ODE0Mzh8MA&ixlib=rb-4.1.0&q=85",
+        "description": "Professional user avatar for the top right account dropdown",
+        "category": "avatar"
+      },
+      "abstract_bg_placeholder": {
+        "url": "https://images.unsplash.com/photo-1637625854255-d893202554f4?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBhYnN0cmFjdCUyMGdlb21ldHJpYyUyMHdoaXRlJTIwYmFja2dyb3VuZHxlbnwwfHx8fDE3ODM4ODE0Mzh8MA&ixlib=rb-4.1.0&q=85",
+        "description": "Abstract white geometric background, can be used for empty states",
+        "category": "background"
+      }
+    }
+  },
+  "3d_libraries": {
+    "recommendation": "Use Recharts or react-chartjs-2 for 2D financial data. 3D is unnecessary and distracting for this highly quantitative signal terminal."
+  },
+  "instructions_to_main_agent": [
+    "Build the dashboard using pure white (#FFFFFF) and off-white (#FAFAFA) backgrounds. Do not use generic SaaS blue gradients.",
+    "Implement the 'Grid Borders' style: use sharp, 1px borders between panels to make it feel like a professional trading terminal.",
+    "Use Manrope for all UI text and JetBrains Mono for all financial figures, percentages, and tickers. Install these via Google Fonts.",
+    "The primary chart must show an overlay: historical OHLCV data, and the Kronos forecast (a bold dashed line for trend + a shaded area for confidence band).",
+    "Signal Card (BUY/SELL/HOLD) must be prominent and include a 'Copy Signal' button with clipboard functionality.",
+    "Add a prominent yellow disclaimer banner at the very top for 'Paper Trading / Mixed Live Performance' warnings.",
+    "Ensure all interactive elements have data-testid attributes.",
+    "Use Shadcn UI components for dropdowns, sliders, and tabs, but customize them by removing default rounded-lg, preferring sharper corners (rounded-sm or none).",
+    "CRITICAL: Use .js and .jsx extensions for all React components. Do not use TypeScript (.tsx)."
+  ],
+  "UNIVERSAL GUIDELINES FOR MAIN AGENT": [
+    "You tend to converge toward generic, on-distribution outputs. Avoid this: make creative, distinctive frontends that surprise and delight.",
+    "Never center align the app container. Keep a technical F-pattern layout.",
+    "Use pill-shaped or sharp buttons with clear interaction animations.",
+    "NEVER use AI assistant Emoji characters like 🤖🧠💭💡🔮🎯 for icons. Use lucide-react or phosphor-icons.",
+    "Every interaction needs micro-animations - hover states, transitions. Static = dead.",
+    "DO NOT apply universal transition (e.g., transition: all). Add transitions for specific interactive elements.",
+    "Use sonner for toast notifications located in /app/frontend/src/components/ui/sonner.jsx.",
+    "Prioritize using pre-existing components from src/components/ui when applicable."
+  ]
+}
