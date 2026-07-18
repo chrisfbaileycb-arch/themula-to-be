@@ -1,43 +1,67 @@
-import { useState } from "react";
-import { postBacktest } from "@/lib/api";
+import { useState, useRef, useEffect } from "react";
+import { postBacktest, getBacktest } from "@/lib/api";
 import { Loader2, Play, TrendingUp, TrendingDown } from "lucide-react";
 import { toast } from "sonner";
-
-const fmtPrice = (v) =>
-  v == null ? "—" : v >= 1000 ? v.toLocaleString(undefined, { maximumFractionDigits: 0 }) : v.toFixed(v >= 1 ? 2 : 4);
 
 const ActionBadge = ({ action }) => {
   const map = { BUY: "text-emerald-700 bg-emerald-50", SELL: "text-red-700 bg-red-50", HOLD: "text-gray-600 bg-gray-100" };
   return <span className={`px-1.5 py-0.5 text-[10px] font-mono font-semibold ${map[action]}`}>{action}</span>;
 };
 
+const ANCHOR_OPTIONS = [4, 6, 8, 12];
+
 export const BacktestPanel = ({ symbol, interval, params }) => {
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState(null);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [evalPoints, setEvalPoints] = useState(6);
+  const pollRef = useRef(null);
+
+  useEffect(() => () => pollRef.current && clearInterval(pollRef.current), []);
 
   const run = async () => {
     setLoading(true);
     setResult(null);
+    setProgress({ done: 0, total: evalPoints });
     try {
-      const r = await postBacktest({
+      const { job_id } = await postBacktest({
         symbol, interval,
-        lookback: Math.min(params.lookback, 120),
-        pred_len: Math.min(params.pred_len, 12),
+        lookback: params.lookback,
+        pred_len: params.pred_len,
         T: params.T,
         top_p: params.top_p,
-        sample_count: Math.min(params.sample_count, 4),
+        sample_count: params.sample_count,
         threshold_pct: params.threshold_pct,
-        eval_points: 4,
+        eval_points: evalPoints,
       });
-      setResult(r);
+
+      pollRef.current = setInterval(async () => {
+        try {
+          const job = await getBacktest(job_id);
+          setProgress({ done: job.progress, total: job.total });
+          if (job.status === "done") {
+            clearInterval(pollRef.current);
+            setResult(job.result);
+            setLoading(false);
+          } else if (job.status === "error") {
+            clearInterval(pollRef.current);
+            toast.error(job.error || "Backtest failed");
+            setLoading(false);
+          }
+        } catch (e) {
+          clearInterval(pollRef.current);
+          toast.error("Lost connection to backtest job");
+          setLoading(false);
+        }
+      }, 2000);
     } catch (e) {
-      toast.error(e?.response?.data?.detail || "Backtest failed");
-    } finally {
+      toast.error(e?.response?.data?.detail || "Could not start backtest");
       setLoading(false);
     }
   };
 
   const beat = result && result.strategy_return_pct > result.buy_hold_return_pct;
+  const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
 
   return (
     <div data-testid="backtest-panel" className="p-4">
@@ -45,7 +69,7 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
         <div>
           <h3 className="text-lg font-medium text-[#0F172A]">Walk-forward backtest</h3>
           <p className="text-xs text-gray-500 mt-1 max-w-md">
-            Runs Kronos at 4 historical anchors (capped for speed), derives a signal at each, and measures the realised move over the next {Math.min(params.pred_len, 12)} bars. Long on BUY, short on SELL, flat on HOLD.
+            Runs Kronos at {evalPoints} historical anchors, derives a signal at each, and measures the realised move over the next {params.pred_len} bars. Long on BUY, short on SELL, flat on HOLD. Runs as a background job — no timeout caps.
           </p>
         </div>
         <button
@@ -59,10 +83,37 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
         </button>
       </div>
 
+      <div className="flex items-center gap-2 mb-4">
+        <span className="text-xs font-semibold uppercase tracking-[0.15em] text-gray-500">Anchors</span>
+        <div className="flex gap-1">
+          {ANCHOR_OPTIONS.map((n) => (
+            <button
+              key={n}
+              data-testid={`anchors-${n}`}
+              disabled={loading}
+              onClick={() => setEvalPoints(n)}
+              className={`px-2.5 py-1 text-xs font-mono border transition-colors duration-200 ${
+                evalPoints === n ? "bg-[#0F172A] text-white border-[#0F172A]" : "bg-white text-gray-600 border-gray-200 hover:bg-gray-100"
+              } disabled:opacity-50`}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-gray-400 font-mono ml-auto">
+          ~{Math.round((params.pred_len * params.sample_count * evalPoints) / 40)}s est.
+        </span>
+      </div>
+
       {loading && (
-        <div className="py-12 flex flex-col items-center text-gray-400">
-          <Loader2 className="h-6 w-6 animate-spin mb-2" />
-          <span className="text-xs font-mono">Running 4 Kronos inferences — this can take ~20-30s…</span>
+        <div data-testid="backtest-progress" className="py-10 flex flex-col items-center text-gray-500">
+          <Loader2 className="h-6 w-6 animate-spin mb-3 text-[#0F172A]" />
+          <span className="text-xs font-mono mb-3">
+            Running Kronos inference {progress.done}/{progress.total || evalPoints} anchors…
+          </span>
+          <div className="w-56 h-1.5 bg-gray-100 border border-gray-200">
+            <div className="h-full bg-[#2563EB] transition-all duration-500" style={{ width: `${pct}%` }} />
+          </div>
         </div>
       )}
 

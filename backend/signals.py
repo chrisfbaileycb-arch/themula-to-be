@@ -58,7 +58,7 @@ def build_signal(last_close, forecast, threshold_pct=1.0):
 
 
 def run_backtest(symbol, interval, lookback, pred_len, T, top_p, sample_count,
-                 threshold_pct=1.0, eval_points=6):
+                 threshold_pct=1.0, eval_points=6, progress_cb=None):
     """Lightweight walk-forward backtest.
 
     At several historical points we take `lookback` candles, forecast `pred_len`
@@ -83,7 +83,10 @@ def run_backtest(symbol, interval, lookback, pred_len, T, top_p, sample_count,
     hold_return = 1.0
     wins = 0
 
-    for a in anchors:
+    if progress_cb:
+        progress_cb(0, len(anchors))
+
+    for step, a in enumerate(anchors):
         window = df.iloc[a - lookback:a]
         x_df = window[["open", "high", "low", "close", "volume"]].reset_index(drop=True)
         x_ts = pd.Series(window["timestamps"].values)
@@ -121,6 +124,9 @@ def run_backtest(symbol, interval, lookback, pred_len, T, top_p, sample_count,
                 or (sig["action"] == "HOLD")
             ),
         })
+
+        if progress_cb:
+            progress_cb(step + 1, len(anchors))
 
     active = [t for t in trades if t["action"] != "HOLD"]
     accuracy = round(100.0 * wins / len(active), 1) if active else 0.0

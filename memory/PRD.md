@@ -46,8 +46,16 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Crypto limited to curated Binance.US pairs; equities = full US market.
 
 ## Backlog / Next
-- P1: Async job pattern for heavier backtests (POST job_id + poll) to lift param caps.
 - P1: True candlestick rendering (OHLC bodies/wicks) instead of close-line.
 - P2: Live quote refresh for all watchlist rows; per-asset signal glance.
 - P2: Multi-asset batch forecasting via predict_batch; forecast history view.
 - P2: Kronos-small/base model option when GPU available.
+
+## Async Backtest (2026-07-18)
+- `POST /api/backtest` now returns a `job_id` immediately and runs the walk-forward
+  backtest as a background asyncio task (`BACKTEST_JOBS` in-memory store).
+- `GET /api/backtest/{job_id}` returns status/progress/result for polling.
+- `signals.run_backtest` accepts a `progress_cb(done, total)`.
+- Frontend `BacktestPanel` polls every 2s, shows a progress bar, and allows deeper
+  backtests (anchors 4/6/8/12, full user params — no 60s ingress cap). Verified a
+  107s deep backtest completes successfully via polling.

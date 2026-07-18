@@ -31,6 +31,9 @@ api_router = APIRouter(prefix="/api")
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
+# In-memory backtest job store (single worker process)
+BACKTEST_JOBS = {}
+
 
 # ---------- Models ----------
 class ForecastRequest(BaseModel):
@@ -144,16 +147,51 @@ async def create_forecast(req: ForecastRequest):
 
 
 @api_router.post("/backtest")
-async def run_backtest(req: BacktestRequest):
+async def start_backtest(req: BacktestRequest):
+    job_id = str(uuid.uuid4())
+    BACKTEST_JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "pending",
+        "progress": 0,
+        "total": req.eval_points,
+        "symbol": req.symbol,
+        "interval": req.interval,
+        "result": None,
+        "error": None,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    asyncio.create_task(_execute_backtest(job_id, req))
+    return {"job_id": job_id, "status": "pending", "total": req.eval_points}
+
+
+async def _execute_backtest(job_id: str, req: BacktestRequest):
+    job = BACKTEST_JOBS[job_id]
+    job["status"] = "running"
+
+    def progress_cb(done, total):
+        job["progress"] = done
+        job["total"] = total
+
     try:
         result = await run_in_threadpool(
             signal_engine.run_backtest, req.symbol, req.interval, req.lookback,
-            req.pred_len, req.T, req.top_p, req.sample_count, req.threshold_pct, req.eval_points,
+            req.pred_len, req.T, req.top_p, req.sample_count, req.threshold_pct,
+            req.eval_points, progress_cb,
         )
-    except Exception as e:
-        logger.exception("backtest failed")
-        raise HTTPException(status_code=400, detail=str(e))
-    return result
+        job["result"] = result
+        job["status"] = "done"
+    except Exception as e:  # noqa: BLE001
+        logger.exception("backtest job failed")
+        job["error"] = str(e)
+        job["status"] = "error"
+
+
+@api_router.get("/backtest/{job_id}")
+async def get_backtest(job_id: str):
+    job = BACKTEST_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Backtest job not found")
+    return job
 
 
 @api_router.get("/forecasts")
