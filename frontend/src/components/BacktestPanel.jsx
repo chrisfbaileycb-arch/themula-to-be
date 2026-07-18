@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from "react";
-import { postBacktest, getBacktest } from "@/lib/api";
-import { Loader2, Play, TrendingUp, TrendingDown } from "lucide-react";
+import { postBacktest, getBacktest, getBacktestHistory } from "@/lib/api";
+import { Loader2, Play, TrendingUp, TrendingDown, History } from "lucide-react";
 import { toast } from "sonner";
 
 const ActionBadge = ({ action }) => {
@@ -15,9 +15,18 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
   const [result, setResult] = useState(null);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [evalPoints, setEvalPoints] = useState(6);
+  const [history, setHistory] = useState([]);
   const pollRef = useRef(null);
 
   useEffect(() => () => pollRef.current && clearInterval(pollRef.current), []);
+
+  const loadHistory = async () => {
+    try {
+      const d = await getBacktestHistory(symbol);
+      setHistory(d.history);
+    } catch { /* ignore */ }
+  };
+  useEffect(() => { loadHistory(); }, [symbol]); // eslint-disable-line
 
   const run = async () => {
     setLoading(true);
@@ -43,6 +52,7 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
             clearInterval(pollRef.current);
             setResult(job.result);
             setLoading(false);
+            loadHistory();
           } else if (job.status === "error") {
             clearInterval(pollRef.current);
             toast.error(job.error || "Backtest failed");
@@ -167,6 +177,38 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
 
       {!result && !loading && (
         <div className="py-12 text-center text-gray-400 text-sm">No backtest run yet. Configure params on the left and run.</div>
+      )}
+
+      {history.length > 0 && (
+        <div data-testid="backtest-history" className="mt-8">
+          <div className="flex items-center gap-1.5 mb-2 text-xs font-semibold uppercase tracking-[0.15em] text-gray-500">
+            <History className="h-3.5 w-3.5" /> {symbol} backtest history
+          </div>
+          <div className="border border-gray-200 overflow-x-auto">
+            <div className="grid grid-cols-[110px_60px_60px_50px_60px_1fr_1fr_1fr] min-w-[640px] bg-gray-50 border-b border-gray-200 text-[10px] uppercase tracking-wider text-gray-500 font-semibold">
+              <div className="p-2">When</div>
+              <div className="p-2 text-right">T</div>
+              <div className="p-2 text-right">top_p</div>
+              <div className="p-2 text-right">Hzn</div>
+              <div className="p-2 text-right">Anchors</div>
+              <div className="p-2 text-right">Strategy</div>
+              <div className="p-2 text-right">Buy&amp;hold</div>
+              <div className="p-2 text-right">Accuracy</div>
+            </div>
+            {history.map((h) => (
+              <div key={h.id} className="grid grid-cols-[110px_60px_60px_50px_60px_1fr_1fr_1fr] min-w-[640px] border-b border-gray-100 text-xs items-center hover:bg-gray-50">
+                <div className="p-2 font-mono text-gray-500 text-[10px]">{new Date(h.created_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</div>
+                <div className="p-2 text-right font-mono">{h.T}</div>
+                <div className="p-2 text-right font-mono">{h.top_p}</div>
+                <div className="p-2 text-right font-mono">{h.pred_len}</div>
+                <div className="p-2 text-right font-mono">{h.eval_points}</div>
+                <div className={`p-2 text-right font-mono ${h.strategy_return_pct >= 0 ? "text-emerald-600" : "text-red-600"}`}>{h.strategy_return_pct > 0 ? "+" : ""}{h.strategy_return_pct}%</div>
+                <div className={`p-2 text-right font-mono ${h.buy_hold_return_pct >= 0 ? "text-emerald-600" : "text-red-600"}`}>{h.buy_hold_return_pct > 0 ? "+" : ""}{h.buy_hold_return_pct}%</div>
+                <div className="p-2 text-right font-mono text-[#0F172A]">{h.directional_accuracy_pct}%</div>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   );

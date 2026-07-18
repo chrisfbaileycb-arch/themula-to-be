@@ -13,6 +13,9 @@ export const searchSymbols = (q) =>
 export const postForecast = (body) => client.post("/forecast", body).then((r) => r.data);
 export const postBacktest = (body) => client.post("/backtest", body).then((r) => r.data);
 export const getBacktest = (jobId) => client.get(`/backtest/${jobId}`).then((r) => r.data);
+export const getBacktestHistory = (symbol) =>
+  client.get("/backtest/history", { params: symbol ? { symbol } : {} }).then((r) => r.data);
+export const postScan = (body) => client.post("/scan", body).then((r) => r.data);
 export const getWatchlist = () => client.get("/watchlist").then((r) => r.data);
 export const addWatch = (symbol, name) => client.post("/watchlist", { symbol, name }).then((r) => r.data);
 export const removeWatch = (symbol) => client.delete(`/watchlist/${symbol}`).then((r) => r.data);

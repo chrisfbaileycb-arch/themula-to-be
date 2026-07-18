@@ -46,9 +46,18 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Crypto limited to curated Binance.US pairs; equities = full US market.
 
 ## Backlog / Next
-- P2: Live quote refresh for all watchlist rows; per-asset signal glance.
-- P2: Multi-asset batch forecasting via predict_batch; forecast history view.
 - P2: Kronos-small/base model option when GPU available.
+- P2: Chart zoom/pan (brush) to focus recent candles + forecast region.
+
+## Multi-asset scan + backtest history (2026-07-18)
+- `kronos_service.forecast_batch` + generalized `_ar_inference_paths` return per-series
+  paths (num_series, sample_count, pred_len, feat) for true batched inference.
+- `POST /api/scan` batch-forecasts up to 12 symbols (equal-length windows) and returns
+  signals ranked by confidence × |expected move|. Frontend Scan tab (ScanPanel) scans the
+  watchlist (or featured fallback); rows link to the asset chart.
+- Completed backtests persist to `db.backtest_history`; `GET /api/backtest/history?symbol=`
+  powers a per-symbol comparison table in BacktestPanel (T/top_p/horizon/anchors vs
+  strategy/buy&hold/accuracy).
 
 ## Candlesticks (2026-07-18)
 - ForecastChart now renders true OHLC candlesticks via a custom recharts Bar shape

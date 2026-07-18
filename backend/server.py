@@ -64,6 +64,17 @@ class WatchItem(BaseModel):
     name: Optional[str] = None
 
 
+class ScanRequest(BaseModel):
+    symbols: List[str]
+    interval: str = "1h"
+    lookback: int = 150
+    pred_len: int = 24
+    T: float = 1.0
+    top_p: float = 0.9
+    sample_count: int = 10
+    threshold_pct: float = 1.0
+
+
 # ---------- Routes ----------
 @api_router.get("/")
 async def root():
@@ -146,6 +157,65 @@ async def create_forecast(req: ForecastRequest):
     }
 
 
+def _run_scan(req: ScanRequest):
+    fetched = []
+    min_len = req.lookback
+    for sym in req.symbols:
+        try:
+            candles = market_data.get_candles(sym, limit=req.lookback + 5, interval=req.interval)
+        except Exception:  # noqa: BLE001
+            continue
+        df = market_data.candles_to_df(candles)
+        if len(df) < 30:
+            continue
+        fetched.append((sym, df))
+        min_len = min(min_len, len(df))
+    if not fetched:
+        raise ValueError("No usable data for the requested symbols")
+
+    L = min(req.lookback, min_len)
+    inputs, infos = [], []
+    for sym, df in fetched:
+        window = df.tail(L)
+        x_df = window[["open", "high", "low", "close", "volume"]].reset_index(drop=True)
+        x_ts = pd.Series(window["timestamps"].values)
+        last_ts = window["timestamps"].iloc[-1]
+        last_close = float(window["close"].iloc[-1])
+        y_ts = market_data.future_timestamps(last_ts, req.pred_len, req.interval)
+        inputs.append({"df": x_df, "x_timestamp": x_ts, "y_timestamp": y_ts})
+        infos.append({"symbol": sym, "last_close": last_close})
+
+    fcs = kronos_service.forecast_batch(
+        inputs, req.pred_len, T=req.T, top_p=req.top_p, sample_count=req.sample_count,
+    )
+    results = []
+    for info, fc in zip(infos, fcs):
+        sig = signal_engine.build_signal(info["last_close"], fc, req.threshold_pct)
+        asset = market_data.resolve_asset(info["symbol"])
+        results.append({
+            "symbol": info["symbol"], "name": asset["name"], "type": asset["type"],
+            "signal": {k: v for k, v in sig.items() if k != "coarse_trend"},
+        })
+    results.sort(
+        key=lambda r: abs(r["signal"]["expected_change_pct"]) * r["signal"]["confidence"],
+        reverse=True,
+    )
+    return {"count": len(results), "interval": req.interval, "lookback": L, "results": results}
+
+
+@api_router.post("/scan")
+async def scan(req: ScanRequest):
+    if not req.symbols:
+        raise HTTPException(status_code=400, detail="No symbols provided")
+    if len(req.symbols) > 12:
+        raise HTTPException(status_code=400, detail="Max 12 symbols per scan")
+    try:
+        return await run_in_threadpool(_run_scan, req)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("scan failed")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @api_router.post("/backtest")
 async def start_backtest(req: BacktestRequest):
     job_id = str(uuid.uuid4())
@@ -180,10 +250,37 @@ async def _execute_backtest(job_id: str, req: BacktestRequest):
         )
         job["result"] = result
         job["status"] = "done"
+        try:
+            await db.backtest_history.insert_one({
+                "id": job_id,
+                "symbol": req.symbol,
+                "interval": req.interval,
+                "lookback": req.lookback,
+                "pred_len": req.pred_len,
+                "T": req.T,
+                "top_p": req.top_p,
+                "sample_count": req.sample_count,
+                "threshold_pct": req.threshold_pct,
+                "eval_points": req.eval_points,
+                "strategy_return_pct": result["strategy_return_pct"],
+                "buy_hold_return_pct": result["buy_hold_return_pct"],
+                "directional_accuracy_pct": result["directional_accuracy_pct"],
+                "num_trades": result["num_trades"],
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
+        except Exception:  # noqa: BLE001
+            logger.exception("failed to persist backtest history")
     except Exception as e:  # noqa: BLE001
         logger.exception("backtest job failed")
         job["error"] = str(e)
         job["status"] = "error"
+
+
+@api_router.get("/backtest/history")
+async def backtest_history(symbol: Optional[str] = None, limit: int = 25):
+    query = {"symbol": symbol} if symbol else {}
+    docs = await db.backtest_history.find(query, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    return {"history": docs}
 
 
 @api_router.get("/backtest/{job_id}")

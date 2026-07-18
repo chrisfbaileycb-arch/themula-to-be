@@ -109,48 +109,18 @@ def _ar_inference_paths(tokenizer, model, x, x_stamp, y_stamp, max_context, pred
         full_post[:, context_start:total_seq_len].contiguous(),
     ]
     z = tokenizer.decode(input_tokens, half=True)
-    z = z.reshape(-1, sample_count, z.size(1), z.size(2))  # (1, sample_count, seq, feat)
-    preds = z.cpu().numpy()[0]  # (sample_count, seq, feat)
-    return preds[:, -pred_len:, :]
+    z = z.reshape(-1, sample_count, z.size(1), z.size(2))  # (num_series, sample_count, seq, feat)
+    preds = z.cpu().numpy()
+    return preds[:, :, -pred_len:, :]  # (num_series, sample_count, pred_len, feat)
 
 
-def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10):
-    """Run Kronos and return all sampled OHLCV paths.
-
-    Returns a dict with the median path plus percentile bands for `close`.
-    """
-    predictor = get_predictor()
+def _paths_to_dict(paths, y_timestamp, sample_count):
+    """paths: (sample_count, pred_len, feat) already denormalised -> response dict."""
     price_cols = ['open', 'high', 'low', 'close']
-    vol_col, amt_col = 'volume', 'amount'
-
-    df = df.copy()
-    if vol_col not in df.columns:
-        df[vol_col] = 0.0
-    if amt_col not in df.columns:
-        df[amt_col] = df[vol_col] * df[price_cols].mean(axis=1)
-
-    x = df[price_cols + [vol_col, amt_col]].values.astype(np.float32)
-    x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
-    x_norm = np.clip((x - x_mean) / (x_std + 1e-5), -CLIP, CLIP)
-
-    x_stamp = calc_time_stamps(x_timestamp).values.astype(np.float32)
-    y_stamp = calc_time_stamps(y_timestamp).values.astype(np.float32)
-
-    x_t = torch.from_numpy(x_norm[np.newaxis, :]).to(DEVICE)
-    xs_t = torch.from_numpy(x_stamp[np.newaxis, :]).to(DEVICE)
-    ys_t = torch.from_numpy(y_stamp[np.newaxis, :]).to(DEVICE)
-
-    paths = _ar_inference_paths(
-        predictor.tokenizer, predictor.model, x_t, xs_t, ys_t,
-        MAX_CONTEXT, pred_len, CLIP, T, top_k, top_p, sample_count,
-    )  # (sample_count, pred_len, feat)
-
-    paths = paths * (x_std + 1e-5) + x_mean  # denormalise
-
     close_idx = price_cols.index('close')
-    close_paths = paths[:, :, close_idx]  # (sample_count, pred_len)
+    close_paths = paths[:, :, close_idx]
 
-    median = np.median(paths, axis=0)  # (pred_len, feat)
+    median = np.median(paths, axis=0)
     close_median = np.median(close_paths, axis=0)
     close_p10 = np.percentile(close_paths, 10, axis=0)
     close_p90 = np.percentile(close_paths, 90, axis=0)
@@ -169,3 +139,77 @@ def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, 
         'close_paths': close_paths.tolist(),
         'sample_count': int(sample_count),
     }
+
+
+def _prep_series(df, x_timestamp, y_timestamp):
+    """Normalise a single OHLCV series; returns (x_norm, x_stamp, y_stamp, mean, std)."""
+    price_cols = ['open', 'high', 'low', 'close']
+    vol_col, amt_col = 'volume', 'amount'
+    df = df.copy()
+    if vol_col not in df.columns:
+        df[vol_col] = 0.0
+    if amt_col not in df.columns:
+        df[amt_col] = df[vol_col] * df[price_cols].mean(axis=1)
+
+    x = df[price_cols + [vol_col, amt_col]].values.astype(np.float32)
+    x_mean, x_std = np.mean(x, axis=0), np.std(x, axis=0)
+    x_norm = np.clip((x - x_mean) / (x_std + 1e-5), -CLIP, CLIP)
+    x_stamp = calc_time_stamps(x_timestamp).values.astype(np.float32)
+    y_stamp = calc_time_stamps(y_timestamp).values.astype(np.float32)
+    return x_norm, x_stamp, y_stamp, x_mean, x_std
+
+
+def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10):
+    """Run Kronos on a single series and return all sampled OHLCV paths + bands."""
+    predictor = get_predictor()
+    x_norm, x_stamp, y_stamp, x_mean, x_std = _prep_series(df, x_timestamp, y_timestamp)
+
+    x_t = torch.from_numpy(x_norm[np.newaxis, :]).to(DEVICE)
+    xs_t = torch.from_numpy(x_stamp[np.newaxis, :]).to(DEVICE)
+    ys_t = torch.from_numpy(y_stamp[np.newaxis, :]).to(DEVICE)
+
+    all_paths = _ar_inference_paths(
+        predictor.tokenizer, predictor.model, x_t, xs_t, ys_t,
+        MAX_CONTEXT, pred_len, CLIP, T, top_k, top_p, sample_count,
+    )  # (1, sample_count, pred_len, feat)
+    paths = all_paths[0] * (x_std + 1e-5) + x_mean
+    return _paths_to_dict(paths, y_timestamp, sample_count)
+
+
+def forecast_batch(inputs, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10):
+    """Batch-forecast multiple series in one GPU/CPU-parallel pass (Kronos predict_batch style).
+
+    inputs: list of {"df", "x_timestamp", "y_timestamp"} — all must share the same
+    historical length. Returns a list of forecast dicts in the same order.
+    """
+    predictor = get_predictor()
+    x_list, xs_list, ys_list, means, stds = [], [], [], [], []
+    seq_lens = set()
+    for item in inputs:
+        x_norm, x_stamp, y_stamp, x_mean, x_std = _prep_series(
+            item["df"], item["x_timestamp"], item["y_timestamp"]
+        )
+        x_list.append(x_norm)
+        xs_list.append(x_stamp)
+        ys_list.append(y_stamp)
+        means.append(x_mean)
+        stds.append(x_std)
+        seq_lens.add(x_norm.shape[0])
+
+    if len(seq_lens) != 1:
+        raise ValueError(f"Batch forecast requires equal history lengths, got {seq_lens}")
+
+    x_t = torch.from_numpy(np.stack(x_list, axis=0)).to(DEVICE)
+    xs_t = torch.from_numpy(np.stack(xs_list, axis=0)).to(DEVICE)
+    ys_t = torch.from_numpy(np.stack(ys_list, axis=0)).to(DEVICE)
+
+    all_paths = _ar_inference_paths(
+        predictor.tokenizer, predictor.model, x_t, xs_t, ys_t,
+        MAX_CONTEXT, pred_len, CLIP, T, top_k, top_p, sample_count,
+    )  # (num_series, sample_count, pred_len, feat)
+
+    results = []
+    for i, item in enumerate(inputs):
+        paths = all_paths[i] * (stds[i] + 1e-5) + means[i]
+        results.append(_paths_to_dict(paths, item["y_timestamp"], sample_count))
+    return results
