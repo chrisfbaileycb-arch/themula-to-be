@@ -1,4 +1,5 @@
 import { Slider } from "@/components/ui/slider";
+import { Lock } from "lucide-react";
 
 const Row = ({ label, value, children }) => (
   <div className="mb-4">
@@ -10,11 +11,46 @@ const Row = ({ label, value, children }) => (
   </div>
 );
 
-export const ForecastControls = ({ params, setParams, intervals }) => {
+export const ForecastControls = ({ params, setParams, intervals, models = [] }) => {
   const upd = (k, v) => setParams((p) => ({ ...p, [k]: v }));
 
   return (
     <div data-testid="forecast-controls" className="mt-2">
+      {models.length > 0 && (
+        <div className="mb-4">
+          <span className="text-xs font-semibold uppercase tracking-[0.15em] text-gray-500 block mb-2">
+            Model
+          </span>
+          <div className="grid grid-cols-3 gap-1">
+            {models.map((m) => {
+              const active = params.model === m.key;
+              return (
+                <button
+                  key={m.key}
+                  data-testid={`model-${m.key}`}
+                  disabled={!m.enabled}
+                  title={m.enabled ? `${m.name} · ${m.params}` : m.reason}
+                  onClick={() => m.enabled && upd("model", m.key)}
+                  className={`flex flex-col items-center py-1.5 border transition-colors duration-200 ${
+                    active
+                      ? "bg-[#0F172A] text-white border-[#0F172A]"
+                      : m.enabled
+                        ? "bg-white text-gray-600 border-gray-200 hover:bg-gray-100"
+                        : "bg-gray-50 text-gray-300 border-gray-100 cursor-not-allowed"
+                  }`}
+                >
+                  <span className="flex items-center gap-1 text-[11px] font-semibold">
+                    {!m.enabled && <Lock className="h-2.5 w-2.5" />}
+                    {m.name.replace("Kronos-", "")}
+                  </span>
+                  <span className="font-mono text-[9px] opacity-70">{m.params}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="mb-4">
         <span className="text-xs font-semibold uppercase tracking-[0.15em] text-gray-500 block mb-2">
           Interval

@@ -46,8 +46,18 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Crypto limited to curated Binance.US pairs; equities = full US market.
 
 ## Backlog / Next
-- P2: Kronos-small/base model option when GPU available.
 - P2: Chart zoom/pan (brush) to focus recent candles + forecast region.
+- P2: Scheduled daily auto-scan digest of top-ranked signals.
+
+## Model selector + GPU gating (2026-07-18)
+- `kronos_service` now has a `MODEL_ZOO` (mini/small/base) with per-model tokenizer,
+  auto device detection (`cuda:0` if available else `cpu`), and a per-model cached
+  `get_predictor(model_key)`. small/base are gated to GPU (`cpu_ok=False`).
+- `GET /api/models` reports device, cuda flag, and each model's enabled state + reason.
+- `model` field added to forecast/scan/backtest requests and threaded through inference
+  and `run_backtest`; requesting a GPU-only model on CPU returns a clean 400 / job error.
+- Frontend: model selector in ForecastControls (locked models greyed with tooltip),
+  dynamic header badge showing active model + device.
 
 ## Multi-asset scan + backtest history (2026-07-18)
 - `kronos_service.forecast_batch` + generalized `_ar_inference_paths` return per-series

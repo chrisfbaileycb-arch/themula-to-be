@@ -45,6 +45,7 @@ class ForecastRequest(BaseModel):
     top_p: float = 0.9
     sample_count: int = 10
     threshold_pct: float = 1.0
+    model: str = "mini"
 
 
 class BacktestRequest(BaseModel):
@@ -57,6 +58,7 @@ class BacktestRequest(BaseModel):
     sample_count: int = 6
     threshold_pct: float = 1.0
     eval_points: int = 6
+    model: str = "mini"
 
 
 class WatchItem(BaseModel):
@@ -73,12 +75,18 @@ class ScanRequest(BaseModel):
     top_p: float = 0.9
     sample_count: int = 10
     threshold_pct: float = 1.0
+    model: str = "mini"
 
 
 # ---------- Routes ----------
 @api_router.get("/")
 async def root():
-    return {"message": "Kronos Signal Engine", "model": "Kronos-mini (4.1M)", "device": kronos_service.DEVICE}
+    return {"message": "Kronos Signal Engine", "device": kronos_service.DEVICE}
+
+
+@api_router.get("/models")
+async def get_models():
+    return kronos_service.list_models()
 
 
 @api_router.get("/assets")
@@ -117,7 +125,7 @@ def _run_forecast(req: ForecastRequest):
 
     fc = kronos_service.forecast(
         x_df, x_ts, y_ts, req.pred_len,
-        T=req.T, top_p=req.top_p, sample_count=req.sample_count,
+        T=req.T, top_p=req.top_p, sample_count=req.sample_count, model=req.model,
     )
     sig = signal_engine.build_signal(last_close, fc, req.threshold_pct)
     history = [
@@ -186,7 +194,7 @@ def _run_scan(req: ScanRequest):
         infos.append({"symbol": sym, "last_close": last_close})
 
     fcs = kronos_service.forecast_batch(
-        inputs, req.pred_len, T=req.T, top_p=req.top_p, sample_count=req.sample_count,
+        inputs, req.pred_len, T=req.T, top_p=req.top_p, sample_count=req.sample_count, model=req.model,
     )
     results = []
     for info, fc in zip(infos, fcs):
@@ -246,7 +254,7 @@ async def _execute_backtest(job_id: str, req: BacktestRequest):
         result = await run_in_threadpool(
             signal_engine.run_backtest, req.symbol, req.interval, req.lookback,
             req.pred_len, req.T, req.top_p, req.sample_count, req.threshold_pct,
-            req.eval_points, progress_cb,
+            req.eval_points, progress_cb, req.model,
         )
         job["result"] = result
         job["status"] = "done"
@@ -262,6 +270,7 @@ async def _execute_backtest(job_id: str, req: BacktestRequest):
                 "sample_count": req.sample_count,
                 "threshold_pct": req.threshold_pct,
                 "eval_points": req.eval_points,
+                "model": req.model,
                 "strategy_return_pct": result["strategy_return_pct"],
                 "buy_hold_return_pct": result["buy_hold_return_pct"],
                 "directional_accuracy_pct": result["directional_accuracy_pct"],

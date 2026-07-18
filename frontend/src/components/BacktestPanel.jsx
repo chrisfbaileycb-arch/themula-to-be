@@ -42,6 +42,7 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
         sample_count: params.sample_count,
         threshold_pct: params.threshold_pct,
         eval_points: evalPoints,
+        model: params.model,
       });
 
       pollRef.current = setInterval(async () => {

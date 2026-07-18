@@ -6,6 +6,7 @@ export const API = `${BACKEND_URL}/api`;
 const client = axios.create({ baseURL: API });
 
 export const getAssets = () => client.get("/assets").then((r) => r.data);
+export const getModels = () => client.get("/models").then((r) => r.data);
 export const getCandles = (symbol, interval, limit = 300) =>
   client.get("/candles", { params: { symbol, interval, limit } }).then((r) => r.data);
 export const searchSymbols = (q) =>

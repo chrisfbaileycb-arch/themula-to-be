@@ -34,6 +34,7 @@ export const ScanPanel = ({ watch, assets, params, onSelect }) => {
         top_p: params.top_p,
         sample_count: Math.min(params.sample_count, 6),
         threshold_pct: params.threshold_pct,
+        model: params.model,
       });
       setResult(d);
     } catch (e) {

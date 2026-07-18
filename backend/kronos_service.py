@@ -16,26 +16,66 @@ import torch
 from kronos_model import Kronos, KronosTokenizer, KronosPredictor
 from kronos_model.kronos import sample_from_logits, calc_time_stamps
 
-TOKENIZER_REPO = "NeoQuasar/Kronos-Tokenizer-2k"
-MODEL_REPO = "NeoQuasar/Kronos-mini"
-DEVICE = "cpu"
-MAX_CONTEXT = 512
 CLIP = 5
+CUDA_AVAILABLE = torch.cuda.is_available()
+DEVICE = "cuda:0" if CUDA_AVAILABLE else "cpu"
+DEFAULT_MODEL = "mini"
 
-_predictor = None
+# Kronos model zoo (HuggingFace Hub). small/base are heavy and gated to GPU only.
+MODEL_ZOO = {
+    "mini": {"name": "Kronos-mini", "model": "NeoQuasar/Kronos-mini",
+             "tokenizer": "NeoQuasar/Kronos-Tokenizer-2k", "params": "4.1M",
+             "context": 512, "cpu_ok": True},
+    "small": {"name": "Kronos-small", "model": "NeoQuasar/Kronos-small",
+              "tokenizer": "NeoQuasar/Kronos-Tokenizer-base", "params": "24.7M",
+              "context": 512, "cpu_ok": False},
+    "base": {"name": "Kronos-base", "model": "NeoQuasar/Kronos-base",
+             "tokenizer": "NeoQuasar/Kronos-Tokenizer-base", "params": "102.3M",
+             "context": 512, "cpu_ok": False},
+}
+
+_predictors = {}
 _lock = threading.Lock()
 
 
-def get_predictor():
-    """Lazily load the model once and cache it (thread-safe)."""
-    global _predictor
-    if _predictor is None:
+def model_enabled(key):
+    spec = MODEL_ZOO.get(key)
+    return bool(spec) and (CUDA_AVAILABLE or spec["cpu_ok"])
+
+
+def list_models():
+    models = []
+    for key, spec in MODEL_ZOO.items():
+        enabled = CUDA_AVAILABLE or spec["cpu_ok"]
+        models.append({
+            "key": key, "name": spec["name"], "params": spec["params"],
+            "context": spec["context"], "enabled": enabled,
+            "reason": None if enabled else "Requires GPU (too slow on CPU)",
+        })
+    return {
+        "device": "cuda" if CUDA_AVAILABLE else "cpu",
+        "cuda": CUDA_AVAILABLE,
+        "default": DEFAULT_MODEL,
+        "models": models,
+    }
+
+
+def get_predictor(model_key=DEFAULT_MODEL):
+    """Lazily load & cache a KronosPredictor per model (thread-safe)."""
+    if model_key not in MODEL_ZOO:
+        raise ValueError(f"Unknown model '{model_key}'")
+    if not model_enabled(model_key):
+        raise ValueError(f"{MODEL_ZOO[model_key]['name']} requires a GPU")
+    if model_key not in _predictors:
         with _lock:
-            if _predictor is None:
-                tok = KronosTokenizer.from_pretrained(TOKENIZER_REPO)
-                mdl = Kronos.from_pretrained(MODEL_REPO)
-                _predictor = KronosPredictor(mdl, tok, device=DEVICE, max_context=MAX_CONTEXT, clip=CLIP)
-    return _predictor
+            if model_key not in _predictors:
+                spec = MODEL_ZOO[model_key]
+                tok = KronosTokenizer.from_pretrained(spec["tokenizer"])
+                mdl = Kronos.from_pretrained(spec["model"])
+                _predictors[model_key] = KronosPredictor(
+                    mdl, tok, device=DEVICE, max_context=min(spec["context"], 512), clip=CLIP,
+                )
+    return _predictors[model_key]
 
 
 @torch.no_grad()
@@ -159,9 +199,9 @@ def _prep_series(df, x_timestamp, y_timestamp):
     return x_norm, x_stamp, y_stamp, x_mean, x_std
 
 
-def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10):
+def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10, model=DEFAULT_MODEL):
     """Run Kronos on a single series and return all sampled OHLCV paths + bands."""
-    predictor = get_predictor()
+    predictor = get_predictor(model)
     x_norm, x_stamp, y_stamp, x_mean, x_std = _prep_series(df, x_timestamp, y_timestamp)
 
     x_t = torch.from_numpy(x_norm[np.newaxis, :]).to(DEVICE)
@@ -170,19 +210,19 @@ def forecast(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_p=0.9, top_k=0, 
 
     all_paths = _ar_inference_paths(
         predictor.tokenizer, predictor.model, x_t, xs_t, ys_t,
-        MAX_CONTEXT, pred_len, CLIP, T, top_k, top_p, sample_count,
+        predictor.max_context, pred_len, CLIP, T, top_k, top_p, sample_count,
     )  # (1, sample_count, pred_len, feat)
     paths = all_paths[0] * (x_std + 1e-5) + x_mean
     return _paths_to_dict(paths, y_timestamp, sample_count)
 
 
-def forecast_batch(inputs, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10):
+def forecast_batch(inputs, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10, model=DEFAULT_MODEL):
     """Batch-forecast multiple series in one GPU/CPU-parallel pass (Kronos predict_batch style).
 
     inputs: list of {"df", "x_timestamp", "y_timestamp"} — all must share the same
     historical length. Returns a list of forecast dicts in the same order.
     """
-    predictor = get_predictor()
+    predictor = get_predictor(model)
     x_list, xs_list, ys_list, means, stds = [], [], [], [], []
     seq_lens = set()
     for item in inputs:
@@ -205,7 +245,7 @@ def forecast_batch(inputs, pred_len, T=1.0, top_p=0.9, top_k=0, sample_count=10)
 
     all_paths = _ar_inference_paths(
         predictor.tokenizer, predictor.model, x_t, xs_t, ys_t,
-        MAX_CONTEXT, pred_len, CLIP, T, top_k, top_p, sample_count,
+        predictor.max_context, pred_len, CLIP, T, top_k, top_p, sample_count,
     )  # (num_series, sample_count, pred_len, feat)
 
     results = []

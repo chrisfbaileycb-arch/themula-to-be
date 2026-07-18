@@ -58,7 +58,7 @@ def build_signal(last_close, forecast, threshold_pct=1.0):
 
 
 def run_backtest(symbol, interval, lookback, pred_len, T, top_p, sample_count,
-                 threshold_pct=1.0, eval_points=6, progress_cb=None):
+                 threshold_pct=1.0, eval_points=6, progress_cb=None, model="mini"):
     """Lightweight walk-forward backtest.
 
     At several historical points we take `lookback` candles, forecast `pred_len`
@@ -93,7 +93,7 @@ def run_backtest(symbol, interval, lookback, pred_len, T, top_p, sample_count,
         last_ts = window["timestamps"].iloc[-1]
         y_ts = market_data.future_timestamps(last_ts, pred_len, interval)
 
-        fc = kronos_service.forecast(x_df, x_ts, y_ts, pred_len, T=T, top_p=top_p, sample_count=sample_count)
+        fc = kronos_service.forecast(x_df, x_ts, y_ts, pred_len, T=T, top_p=top_p, sample_count=sample_count, model=model)
         entry_price = float(df["close"].iloc[a - 1])
         sig = build_signal(entry_price, fc, threshold_pct)
 

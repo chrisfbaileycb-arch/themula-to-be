@@ -4,7 +4,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
 import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar } from "lucide-react";
 import {
-  getAssets, getCandles, postForecast, getWatchlist, addWatch, removeWatch,
+  getAssets, getModels, getCandles, postForecast, getWatchlist, addWatch, removeWatch,
 } from "@/lib/api";
 import { DisclaimerBanner } from "@/components/DisclaimerBanner";
 import { AssetSelector } from "@/components/AssetSelector";
@@ -23,6 +23,7 @@ const DEFAULT_PARAMS = {
   top_p: 0.9,
   sample_count: 10,
   threshold_pct: 1.0,
+  model: "mini",
 };
 
 function App() {
@@ -39,8 +40,11 @@ function App() {
   const [quotes, setQuotes] = useState({});
   const [extraAssets, setExtraAssets] = useState({});
   const [tab, setTab] = useState("chart");
+  const [models, setModels] = useState([]);
+  const [device, setDevice] = useState("cpu");
 
   const asset = assets.find((a) => a.symbol === symbol) || extraAssets[symbol];
+  const activeModel = models.find((m) => m.key === params.model);
 
   useEffect(() => {
     getAssets().then((d) => {
@@ -48,6 +52,11 @@ function App() {
       setIntervals(d.intervals);
     }).catch(() => toast.error("Failed to load assets"));
     getWatchlist().then((d) => setWatch(d.watchlist)).catch(() => {});
+    getModels().then((d) => {
+      setModels(d.models);
+      setDevice(d.device);
+      setParams((p) => ({ ...p, model: d.default }));
+    }).catch(() => {});
   }, []);
 
   const loadCandles = useCallback(async () => {
@@ -121,7 +130,7 @@ function App() {
         </div>
         <div className="flex items-center gap-4">
           <span className="hidden sm:flex items-center gap-1.5 text-xs font-mono text-gray-500">
-            <Cpu className="h-3.5 w-3.5" /> Kronos-mini · 4.1M · CPU
+            <Cpu className="h-3.5 w-3.5" /> {activeModel?.name || "Kronos-mini"} · {activeModel?.params || "4.1M"} · {device.toUpperCase()}
           </span>
           {asset && (
             <span className="flex items-center gap-2 border border-gray-200 px-3 py-1.5">
@@ -138,7 +147,7 @@ function App() {
         <aside className="lg:col-span-3 bg-[#FAFAFA] p-4 lg:p-5">
           <div className="text-xs font-semibold uppercase tracking-[0.15em] text-gray-500 mb-3">Instrument</div>
           <AssetSelector assets={assets} selected={symbol} onSelect={onSelect} />
-          <ForecastControls params={params} setParams={setParams} intervals={intervals} />
+          <ForecastControls params={params} setParams={setParams} intervals={intervals} models={models} />
           <button
             data-testid="run-forecast-btn"
             onClick={runForecast}
