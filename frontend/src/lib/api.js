@@ -8,8 +8,10 @@ const client = axios.create({ baseURL: API });
 export const getAssets = () => client.get("/assets").then((r) => r.data);
 export const getCandles = (symbol, interval, limit = 300) =>
   client.get("/candles", { params: { symbol, interval, limit } }).then((r) => r.data);
+export const searchSymbols = (q) =>
+  client.get("/search", { params: { q } }).then((r) => r.data);
 export const postForecast = (body) => client.post("/forecast", body).then((r) => r.data);
 export const postBacktest = (body) => client.post("/backtest", body).then((r) => r.data);
 export const getWatchlist = () => client.get("/watchlist").then((r) => r.data);
-export const addWatch = (symbol) => client.post("/watchlist", { symbol }).then((r) => r.data);
+export const addWatch = (symbol, name) => client.post("/watchlist", { symbol, name }).then((r) => r.data);
 export const removeWatch = (symbol) => client.delete(`/watchlist/${symbol}`).then((r) => r.data);

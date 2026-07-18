@@ -1,0 +1,53 @@
+# Kronos Signal Engine — PRD
+
+## Original Problem Statement
+Build a trading application integrating the Kronos AI foundation model for Bitcoin
+and US stock forecasting. User clarified it should be a PREDICTION / SIGNAL ENGINE
+(not a trade executor): view Kronos forecasts on charts and copy generated
+BUY/SELL/HOLD signals to paste into their own broker.
+
+## User Choices
+- Real Kronos-mini (4.1M) inference on CPU (authentic forecasts)
+- Data: Binance.US (crypto) + yfinance / Yahoo (equities)
+- Prediction/paper only — copyable signals, no order execution
+- Priority v1: chart + Kronos forecast visualization
+- UI: light modern fintech (Swiss/high-contrast terminal), Manrope + JetBrains Mono
+
+## Architecture
+- **Frontend** (React, CRACO, Tailwind, recharts, framer-motion, sonner):
+  Dashboard with asset selector + full US market search, forecast controls, candlestick/line
+  chart with Kronos overlay (fine-detail median dashed line, coarse-trend line, p10–p90 confidence band),
+  signal card with copy-to-clipboard, backtest tab, watchlist.
+- **Backend** (FastAPI): `/api/assets`, `/api/search`, `/api/candles`, `/api/forecast`,
+  `/api/backtest`, `/api/watchlist` (CRUD), `/api/forecasts`. CPU-bound Kronos calls run in threadpool.
+- **Kronos inference layer** (`kronos_service.py`): vendored model code in `kronos_model/`,
+  lazy singleton load of NeoQuasar/Kronos-mini + Kronos-Tokenizer-2k, custom multi-path AR
+  inference returning all sampled paths for confidence bands.
+- **Data pipeline** (`market_data.py`): Binance.US klines (crypto), yfinance (equities),
+  Yahoo Finance search for full US market; normalized OHLCV schema.
+- **Signals/backtest** (`signals.py`): signal derivation + lightweight walk-forward backtest.
+- **DB**: MongoDB (watchlist, saved forecasts) with uuid ids.
+
+## Implemented (2026-07)
+- Real Kronos-mini CPU inference (forecast ~4-13s warm) with median + p10/p90 bands ✅
+- Unified crypto + equities data ingestion ✅
+- Chart with forecast overlay (coarse trend vs fine detail + confidence band) ✅
+- BUY/SELL/HOLD signal card with confidence, target, horizon range, copy-for-broker ✅
+- Configurable controls: interval, lookback, horizon, T, top_p, sample paths, threshold ✅
+- Walk-forward backtest vs buy&hold with directional accuracy + trades table ✅
+- Watchlist CRUD ✅
+- Prominent risk/disclaimer banner ✅
+- **Full US stock market search** via Yahoo Finance (any ticker) ✅ (2026-07-18)
+- Backtest params tuned to fit 60s ingress limit (lookback≤120, pred_len≤12, samples≤4, 4 anchors) ✅
+
+## Known Constraints
+- CPU-only inference: a forecast ~10-15s, backtest ~20-30s. No GPU in env.
+- No authentication (open dashboard by design).
+- Crypto limited to curated Binance.US pairs; equities = full US market.
+
+## Backlog / Next
+- P1: Async job pattern for heavier backtests (POST job_id + poll) to lift param caps.
+- P1: True candlestick rendering (OHLC bodies/wicks) instead of close-line.
+- P2: Live quote refresh for all watchlist rows; per-asset signal glance.
+- P2: Multi-asset batch forecasting via predict_batch; forecast history view.
+- P2: Kronos-small/base model option when GPU available.

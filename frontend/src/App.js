@@ -36,9 +36,10 @@ function App() {
   const [loadingForecast, setLoadingForecast] = useState(false);
   const [watch, setWatch] = useState([]);
   const [quotes, setQuotes] = useState({});
+  const [extraAssets, setExtraAssets] = useState({});
   const [tab, setTab] = useState("chart");
 
-  const asset = assets.find((a) => a.symbol === symbol);
+  const asset = assets.find((a) => a.symbol === symbol) || extraAssets[symbol];
 
   useEffect(() => {
     getAssets().then((d) => {
@@ -84,7 +85,7 @@ function App() {
 
   const onAddWatch = async () => {
     try {
-      await addWatch(symbol);
+      await addWatch(symbol, asset?.name);
       const d = await getWatchlist();
       setWatch(d.watchlist);
     } catch { toast.error("Could not add to watchlist"); }
@@ -94,7 +95,11 @@ function App() {
     setWatch((w) => w.filter((i) => i.symbol !== s));
   };
 
-  const onSelect = (s) => { setSymbol(s); setTab("chart"); };
+  const onSelect = (s, meta) => {
+    setSymbol(s);
+    if (meta) setExtraAssets((m) => ({ ...m, [s]: meta }));
+    setTab("chart");
+  };
   const inWatch = watch.some((w) => w.symbol === symbol);
 
   return (

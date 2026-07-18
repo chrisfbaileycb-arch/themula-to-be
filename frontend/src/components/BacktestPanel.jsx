@@ -21,13 +21,13 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
     try {
       const r = await postBacktest({
         symbol, interval,
-        lookback: params.lookback,
-        pred_len: params.pred_len,
+        lookback: Math.min(params.lookback, 120),
+        pred_len: Math.min(params.pred_len, 12),
         T: params.T,
         top_p: params.top_p,
-        sample_count: Math.min(params.sample_count, 8),
+        sample_count: Math.min(params.sample_count, 4),
         threshold_pct: params.threshold_pct,
-        eval_points: 6,
+        eval_points: 4,
       });
       setResult(r);
     } catch (e) {
@@ -45,7 +45,7 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
         <div>
           <h3 className="text-lg font-medium text-[#0F172A]">Walk-forward backtest</h3>
           <p className="text-xs text-gray-500 mt-1 max-w-md">
-            Runs Kronos at 6 historical anchors, derives a signal at each, and measures the realised move over the next {params.pred_len} bars. Long on BUY, short on SELL, flat on HOLD.
+            Runs Kronos at 4 historical anchors (capped for speed), derives a signal at each, and measures the realised move over the next {Math.min(params.pred_len, 12)} bars. Long on BUY, short on SELL, flat on HOLD.
           </p>
         </div>
         <button
@@ -62,7 +62,7 @@ export const BacktestPanel = ({ symbol, interval, params }) => {
       {loading && (
         <div className="py-12 flex flex-col items-center text-gray-400">
           <Loader2 className="h-6 w-6 animate-spin mb-2" />
-          <span className="text-xs font-mono">Running 6 Kronos inferences — this can take ~40s…</span>
+          <span className="text-xs font-mono">Running 4 Kronos inferences — this can take ~20-30s…</span>
         </div>
       )}
 

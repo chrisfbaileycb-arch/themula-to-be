@@ -58,6 +58,7 @@ class BacktestRequest(BaseModel):
 
 class WatchItem(BaseModel):
     symbol: str
+    name: Optional[str] = None
 
 
 # ---------- Routes ----------
@@ -69,6 +70,12 @@ async def root():
 @api_router.get("/assets")
 async def get_assets():
     return {"assets": market_data.ASSETS, "intervals": list(market_data.INTERVALS.keys())}
+
+
+@api_router.get("/search")
+async def search(q: str):
+    results = await run_in_threadpool(market_data.search_symbols, q)
+    return {"query": q, "results": results}
 
 
 @api_router.get("/candles")
@@ -163,13 +170,12 @@ async def get_watchlist():
 
 @api_router.post("/watchlist")
 async def add_watch(item: WatchItem):
-    if item.symbol not in market_data.ASSET_MAP:
-        raise HTTPException(status_code=400, detail="Unknown symbol")
-    existing = await db.watchlist.find_one({"symbol": item.symbol})
+    asset = market_data.resolve_asset(item.symbol)
+    symbol = asset["symbol"]
+    existing = await db.watchlist.find_one({"symbol": symbol})
     if existing:
-        return {"symbol": item.symbol, "status": "exists"}
-    asset = market_data.ASSET_MAP[item.symbol]
-    doc = {"id": str(uuid.uuid4()), "symbol": item.symbol, "name": asset["name"],
+        return {"symbol": symbol, "status": "exists"}
+    doc = {"id": str(uuid.uuid4()), "symbol": symbol, "name": item.name or asset["name"],
            "type": asset["type"], "added_at": datetime.now(timezone.utc).isoformat()}
     await db.watchlist.insert_one({**doc})
     return {**doc, "status": "added"}

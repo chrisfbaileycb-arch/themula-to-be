@@ -12,6 +12,9 @@ import pandas as pd
 import yfinance as yf
 
 BINANCE_BASE = "https://api.binance.us/api/v3/klines"
+YAHOO_SEARCH = "https://query2.finance.yahoo.com/v1/finance/search"
+_UA = {"User-Agent": "Mozilla/5.0"}
+_US_EXCHANGES = {"NMS", "NYQ", "NGM", "NCM", "ASE", "PCX", "BATS", "NYS", "NAS"}
 
 # Supported universe shown in the UI
 ASSETS = [
@@ -84,7 +87,7 @@ def _yf_candles(symbol, interval, limit):
 
 
 def get_candles(symbol, limit=300, interval="1h"):
-    asset = ASSET_MAP.get(symbol)
+    asset = resolve_asset(symbol)
     if asset is None:
         raise ValueError(f"Unknown symbol {symbol}")
     if interval not in INTERVALS:
@@ -92,6 +95,61 @@ def get_candles(symbol, limit=300, interval="1h"):
     if asset["type"] == "crypto":
         return _binance_klines(asset["pair"], interval, limit)
     return _yf_candles(asset["pair"], interval, limit)
+
+
+def resolve_asset(symbol):
+    """Resolve a symbol to an asset descriptor.
+
+    Curated crypto/stock symbols map directly. Any other symbol is treated as a
+    US equity/ETF ticker served via yfinance (full US market support).
+    """
+    symbol = symbol.upper().strip()
+    if symbol in ASSET_MAP:
+        return ASSET_MAP[symbol]
+    return {"symbol": symbol, "name": symbol, "type": "stock", "pair": symbol}
+
+
+def search_symbols(query, limit=12):
+    """Search the full US market (equities + ETFs) via Yahoo Finance."""
+    q = query.strip()
+    if not q:
+        return []
+    try:
+        r = requests.get(
+            YAHOO_SEARCH,
+            params={"q": q, "quotesCount": 20, "newsCount": 0},
+            headers=_UA, timeout=10,
+        )
+        r.raise_for_status()
+        quotes = r.json().get("quotes", [])
+    except Exception:
+        return []
+
+    out = []
+    seen = set()
+    for item in quotes:
+        sym = item.get("symbol")
+        qtype = item.get("quoteType")
+        exch = item.get("exchange", "")
+        if not sym or sym in seen:
+            continue
+        # crypto results from Yahoo look like BTC-USD; prefer our curated crypto
+        if qtype == "CRYPTOCURRENCY":
+            continue
+        if qtype not in ("EQUITY", "ETF"):
+            continue
+        if exch not in _US_EXCHANGES:
+            continue
+        seen.add(sym)
+        out.append({
+            "symbol": sym,
+            "name": item.get("longname") or item.get("shortname") or sym,
+            "type": "stock",
+            "exchange": item.get("exchDisp", ""),
+        })
+        if len(out) >= limit:
+            break
+    return out
 
 
 def candles_to_df(candles):
