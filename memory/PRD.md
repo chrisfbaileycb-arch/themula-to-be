@@ -46,10 +46,15 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Crypto limited to curated Binance.US pairs; equities = full US market.
 
 ## Backlog / Next
-- P1: True candlestick rendering (OHLC bodies/wicks) instead of close-line.
 - P2: Live quote refresh for all watchlist rows; per-asset signal glance.
 - P2: Multi-asset batch forecasting via predict_batch; forecast history view.
 - P2: Kronos-small/base model option when GPU available.
+
+## Candlesticks (2026-07-18)
+- ForecastChart now renders true OHLC candlesticks via a custom recharts Bar shape
+  (maps [low,high] range to pixels, derives open/close). History candles are
+  green(up)/red(down); Kronos forecast candles are hollow blue, shown alongside the
+  p10–p90 confidence band and coarse-trend line. Tooltip shows full OHLC.
 
 ## Async Backtest (2026-07-18)
 - `POST /api/backtest` now returns a `job_id` immediately and runs the walk-forward

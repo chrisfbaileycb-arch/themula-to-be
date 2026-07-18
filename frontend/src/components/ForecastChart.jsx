@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import {
-  ComposedChart, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
+  ComposedChart, Bar, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
 } from "recharts";
 import { Loader2, LineChart as LineIcon } from "lucide-react";
 
@@ -13,21 +13,58 @@ const fmtTime = (iso, interval) => {
   return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit" });
 };
 
+// Custom candlestick shape. Recharts maps the [low, high] range to (y, height),
+// so we derive open/close pixel positions from that linear mapping.
+const Candle = (props) => {
+  const { x, width, y, height, payload, series } = props;
+  const isFc = series === "fc";
+  const o = isFc ? payload.oFc : payload.oHist;
+  const c = isFc ? payload.cFc : payload.cHist;
+  const hi = isFc ? payload.hFc : payload.hHist;
+  const lo = isFc ? payload.lFc : payload.lHist;
+  if (o == null || c == null || hi == null || lo == null || height == null || y == null) return null;
+
+  const range = hi - lo;
+  const ratio = range > 0 ? height / range : 0;
+  const openY = y + (hi - o) * ratio;
+  const closeY = y + (hi - c) * ratio;
+  const up = c >= o;
+  const cx = x + width / 2;
+  const bw = Math.max(width * 0.62, 1);
+  const bodyTop = Math.min(openY, closeY);
+  const bodyH = Math.max(Math.abs(closeY - openY), 1);
+
+  const stroke = isFc ? "#2563EB" : up ? "#059669" : "#DC2626";
+  const fill = isFc ? "rgba(37,99,235,0.22)" : up ? "#059669" : "#DC2626";
+
+  return (
+    <g>
+      <line x1={cx} x2={cx} y1={y} y2={y + height} stroke={stroke} strokeWidth={1} opacity={isFc ? 0.75 : 0.9} />
+      <rect x={cx - bw / 2} y={bodyTop} width={bw} height={bodyH} fill={fill} stroke={stroke} strokeWidth={0.75} />
+    </g>
+  );
+};
+
 const CustomTooltip = ({ active, payload }) => {
   if (!active || !payload?.length) return null;
   const p = payload[0].payload;
+  const hist = p.oHist != null;
+  const fc = p.oFc != null;
   return (
     <div className="bg-white border border-gray-300 shadow-sm px-3 py-2 text-xs">
       <div className="font-mono text-gray-500 mb-1">{p.time}</div>
-      {p.actual != null && (
-        <div className="font-mono text-[#0F172A]">actual {fmtPrice(p.actual)}</div>
+      {hist && (
+        <div className="grid grid-cols-2 gap-x-3 font-mono text-[#0F172A]">
+          <span className="text-gray-400">O {fmtPrice(p.oHist)}</span>
+          <span className="text-gray-400">H {fmtPrice(p.hHist)}</span>
+          <span className="text-gray-400">L {fmtPrice(p.lHist)}</span>
+          <span className="text-gray-400">C {fmtPrice(p.cHist)}</span>
+        </div>
       )}
-      {p.median != null && (
-        <div className="font-mono text-[#2563EB]">forecast {fmtPrice(p.median)}</div>
-      )}
-      {p.band && (
-        <div className="font-mono text-gray-400">
-          band {fmtPrice(p.band[0])}–{fmtPrice(p.band[1])}
+      {fc && (
+        <div className="mt-1 font-mono text-[#2563EB]">
+          <div>forecast C {fmtPrice(p.cFc)}</div>
+          {p.band && <div className="text-gray-400">band {fmtPrice(p.band[0])}–{fmtPrice(p.band[1])}</div>}
         </div>
       )}
     </div>
@@ -35,34 +72,39 @@ const CustomTooltip = ({ active, payload }) => {
 };
 
 export const ForecastChart = ({ history, forecast, signal, interval, loading, symbol }) => {
-  const data = useMemo(() => {
-    if (!history?.length) return [];
+  const { data, domain, forecastStart } = useMemo(() => {
+    if (!history?.length) return { data: [], domain: ["auto", "auto"], forecastStart: null };
     const rows = history.map((h) => ({
       time: fmtTime(h.timestamp, interval),
-      actual: h.close,
+      hlHist: [h.low, h.high],
+      oHist: h.open, hHist: h.high, lHist: h.low, cHist: h.close,
     }));
+
+    const lows = history.map((h) => h.low);
+    const highs = history.map((h) => h.high);
+    let fStart = null;
+
     if (forecast && signal) {
-      const last = history[history.length - 1];
-      // bridge point so forecast lines start from the last actual close
-      rows[rows.length - 1] = {
-        ...rows[rows.length - 1],
-        median: last.close,
-        trend: last.close,
-        band: [last.close, last.close],
-      };
+      fStart = rows[rows.length - 1]?.time;
+      const m = forecast.median;
       forecast.timestamps.forEach((t, i) => {
         rows.push({
           time: fmtTime(t, interval),
-          median: forecast.median.close[i],
+          hlFc: [m.low[i], m.high[i]],
+          oFc: m.open[i], hFc: m.high[i], lFc: m.low[i], cFc: m.close[i],
           trend: signal.coarse_trend[i],
           band: [forecast.close_p10[i], forecast.close_p90[i]],
         });
+        lows.push(m.low[i], forecast.close_p10[i]);
+        highs.push(m.high[i], forecast.close_p90[i]);
       });
     }
-    return rows;
-  }, [history, forecast, signal, interval]);
 
-  const forecastStart = history?.length ? data[history.length - 1]?.time : null;
+    const min = Math.min(...lows);
+    const max = Math.max(...highs);
+    const pad = (max - min) * 0.05 || max * 0.01;
+    return { data: rows, domain: [min - pad, max + pad], forecastStart: fStart };
+  }, [history, forecast, signal, interval]);
 
   return (
     <div data-testid="forecast-chart" className="relative h-[420px] w-full">
@@ -79,7 +121,7 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
         </div>
       ) : (
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 12, right: 16, bottom: 4, left: 4 }}>
+          <ComposedChart data={data} margin={{ top: 12, right: 16, bottom: 4, left: 4 }} barCategoryGap={1}>
             <CartesianGrid stroke="#f3f4f6" vertical={false} />
             <XAxis
               dataKey="time"
@@ -90,14 +132,14 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
             />
             <YAxis
               orientation="right"
-              domain={["auto", "auto"]}
+              domain={domain}
               tick={{ fontSize: 10, fontFamily: "JetBrains Mono", fill: "#9CA3AF" }}
               tickFormatter={fmtPrice}
               tickLine={false}
               axisLine={false}
               width={54}
             />
-            <Tooltip content={<CustomTooltip />} />
+            <Tooltip content={<CustomTooltip />} cursor={{ fill: "rgba(0,0,0,0.03)" }} />
             <Area
               dataKey="band"
               stroke="none"
@@ -106,32 +148,15 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
               isAnimationActive={false}
               connectNulls
             />
-            {forecastStart && (
-              <ReferenceLine x={forecastStart} stroke="#cbd5e1" strokeDasharray="3 3" />
-            )}
-            <Line
-              dataKey="actual"
-              stroke="#0F172A"
-              strokeWidth={1.6}
-              dot={false}
-              isAnimationActive={false}
-              connectNulls
-            />
+            {forecastStart && <ReferenceLine x={forecastStart} stroke="#cbd5e1" strokeDasharray="3 3" />}
+            <Bar dataKey="hlHist" shape={<Candle series="hist" />} isAnimationActive={false} />
+            <Bar dataKey="hlFc" shape={<Candle series="fc" />} isAnimationActive={false} />
             <Line
               dataKey="trend"
               stroke="#0F172A"
-              strokeOpacity={0.45}
+              strokeOpacity={0.5}
               strokeWidth={2}
               strokeDasharray="7 5"
-              dot={false}
-              isAnimationActive={false}
-              connectNulls
-            />
-            <Line
-              dataKey="median"
-              stroke="#2563EB"
-              strokeWidth={1.8}
-              strokeDasharray="4 3"
               dot={false}
               isAnimationActive={false}
               connectNulls
@@ -140,9 +165,10 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
         </ResponsiveContainer>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-4 text-[11px] text-gray-500">
-        <span className="flex items-center gap-1.5"><span className="inline-block w-4 h-[2px] bg-[#0F172A]" /> Actual close</span>
-        <span className="flex items-center gap-1.5"><span className="inline-block w-4 h-[2px] bg-[#2563EB] [border-top:1.8px_dashed_#2563EB]" style={{ background: "repeating-linear-gradient(90deg,#2563EB 0 4px,transparent 4px 7px)" }} /> Kronos fine detail</span>
-        <span className="flex items-center gap-1.5"><span className="inline-block w-4 h-[2px]" style={{ background: "repeating-linear-gradient(90deg,rgba(15,23,42,.45) 0 7px,transparent 7px 12px)" }} /> Coarse trend</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block w-2.5 h-3 bg-[#059669]" /> Up candle</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block w-2.5 h-3 bg-[#DC2626]" /> Down candle</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block w-2.5 h-3 border border-[#2563EB]" style={{ background: "rgba(37,99,235,0.22)" }} /> Kronos forecast candle</span>
+        <span className="flex items-center gap-1.5"><span className="inline-block w-4 h-[2px]" style={{ background: "repeating-linear-gradient(90deg,rgba(15,23,42,.5) 0 7px,transparent 7px 12px)" }} /> Coarse trend</span>
         <span className="flex items-center gap-1.5"><span className="inline-block w-4 h-3 bg-[#2563EB] opacity-10" /> Confidence band (p10–p90)</span>
       </div>
     </div>
