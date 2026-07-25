@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import {
-  ComposedChart, Bar, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
+  ComposedChart, Bar, Area, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Brush,
 } from "recharts";
 import { Loader2, LineChart as LineIcon } from "lucide-react";
 
@@ -106,6 +106,10 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
     return { data: rows, domain: [min - pad, max + pad], forecastStart: fStart };
   }, [history, forecast, signal, interval]);
 
+  // default brush window: focus the most recent ~90 bars + the forecast region
+  const startIndex = Math.max(0, data.length - 90);
+  const endIndex = data.length > 0 ? data.length - 1 : 0;
+
   return (
     <div data-testid="forecast-chart" className="relative h-[420px] w-full">
       {loading && (
@@ -121,7 +125,7 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
         </div>
       ) : (
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={data} margin={{ top: 12, right: 16, bottom: 4, left: 4 }} barCategoryGap={1}>
+          <ComposedChart key={`${symbol}-${data.length}`} data={data} margin={{ top: 12, right: 16, bottom: 4, left: 4 }} barCategoryGap={1}>
             <CartesianGrid stroke="#f3f4f6" vertical={false} />
             <XAxis
               dataKey="time"
@@ -160,6 +164,16 @@ export const ForecastChart = ({ history, forecast, signal, interval, loading, sy
               dot={false}
               isAnimationActive={false}
               connectNulls
+            />
+            <Brush
+              dataKey="time"
+              height={22}
+              stroke="#94a3b8"
+              fill="#fafafa"
+              travellerWidth={8}
+              startIndex={startIndex}
+              endIndex={endIndex}
+              tickFormatter={() => ""}
             />
           </ComposedChart>
         </ResponsiveContainer>

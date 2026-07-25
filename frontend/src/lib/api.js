@@ -17,6 +17,8 @@ export const getBacktest = (jobId) => client.get(`/backtest/${jobId}`).then((r) 
 export const getBacktestHistory = (symbol) =>
   client.get("/backtest/history", { params: symbol ? { symbol } : {} }).then((r) => r.data);
 export const postScan = (body) => client.post("/scan", body).then((r) => r.data);
+export const getDigest = () => client.get("/digest/latest").then((r) => r.data);
+export const runDigest = () => client.post("/digest/run").then((r) => r.data);
 export const getWatchlist = () => client.get("/watchlist").then((r) => r.data);
 export const addWatch = (symbol, name) => client.post("/watchlist", { symbol, name }).then((r) => r.data);
 export const removeWatch = (symbol) => client.delete(`/watchlist/${symbol}`).then((r) => r.data);

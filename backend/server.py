@@ -11,6 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from pydantic import BaseModel, Field
 import pandas as pd
 
@@ -33,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 # In-memory backtest job store (single worker process)
 BACKTEST_JOBS = {}
+
+scheduler = AsyncIOScheduler(timezone="UTC")
 
 
 # ---------- Models ----------
@@ -224,6 +227,50 @@ async def scan(req: ScanRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+async def generate_digest():
+    """Build a daily signal digest by scanning the watchlist (or featured assets)."""
+    watch = await db.watchlist.find({}, {"_id": 0}).to_list(100)
+    if watch:
+        symbols = [w["symbol"] for w in watch][:8]
+        universe = "watchlist"
+    else:
+        symbols = [a["symbol"] for a in market_data.ASSETS][:8]
+        universe = "featured"
+
+    req = ScanRequest(symbols=symbols, interval="1h", lookback=120, pred_len=12,
+                      sample_count=6, threshold_pct=1.0, model="mini")
+    scan_res = await run_in_threadpool(_run_scan, req)
+    date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    doc = {
+        "id": str(uuid.uuid4()),
+        "date": date_str,
+        "universe": universe,
+        "interval": "1h",
+        "results": scan_res["results"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.digests.replace_one({"date": date_str}, {**doc}, upsert=True)
+    logger.info("digest generated for %s (%d assets)", date_str, len(scan_res["results"]))
+    return doc
+
+
+@api_router.get("/digest/latest")
+async def digest_latest():
+    doc = await db.digests.find_one({}, {"_id": 0}, sort=[("created_at", -1)])
+    return {"digest": doc}
+
+
+@api_router.post("/digest/run")
+async def digest_run():
+    try:
+        doc = await generate_digest()
+    except Exception as e:  # noqa: BLE001
+        logger.exception("digest run failed")
+        raise HTTPException(status_code=400, detail=str(e))
+    doc.pop("_id", None)
+    return {"digest": doc}
+
+
 @api_router.post("/backtest")
 async def start_backtest(req: BacktestRequest):
     job_id = str(uuid.uuid4())
@@ -341,6 +388,19 @@ app.add_middleware(
 )
 
 
+@app.on_event("startup")
+async def on_startup():
+    hour = int(os.environ.get("DIGEST_HOUR_UTC", "13"))
+    scheduler.add_job(generate_digest, "cron", hour=hour, minute=0, id="daily_digest", replace_existing=True)
+    scheduler.start()
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    existing = await db.digests.find_one({"date": today})
+    if not existing:
+        asyncio.create_task(generate_digest())
+
+
 @app.on_event("shutdown")
 async def shutdown_db_client():
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
     client.close()

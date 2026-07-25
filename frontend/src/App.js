@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import "@/App.css";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
-import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar } from "lucide-react";
+import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar, Newspaper } from "lucide-react";
 import {
   getAssets, getModels, getCandles, postForecast, getWatchlist, addWatch, removeWatch,
 } from "@/lib/api";
@@ -14,6 +14,7 @@ import { ForecastChart } from "@/components/ForecastChart";
 import { SignalCard } from "@/components/SignalCard";
 import { BacktestPanel } from "@/components/BacktestPanel";
 import { ScanPanel } from "@/components/ScanPanel";
+import { DigestPanel } from "@/components/DigestPanel";
 
 const DEFAULT_PARAMS = {
   interval: "1h",
@@ -192,6 +193,13 @@ function App() {
             >
               <Radar className="h-4 w-4" /> Scan
             </button>
+            <button
+              data-testid="tab-digest"
+              onClick={() => setTab("digest")}
+              className={`flex items-center gap-2 px-5 py-3 text-sm font-medium border-b-2 -mb-px transition-colors duration-200 ${tab === "digest" ? "border-[#0F172A] text-[#0F172A]" : "border-transparent text-gray-400 hover:text-gray-600"}`}
+            >
+              <Newspaper className="h-4 w-4" /> Digest
+            </button>
           </div>
 
           {tab === "chart" ? (
@@ -210,8 +218,10 @@ function App() {
             </div>
           ) : tab === "backtest" ? (
             <BacktestPanel symbol={symbol} interval={params.interval} params={params} />
-          ) : (
+          ) : tab === "scan" ? (
             <ScanPanel watch={watch} assets={assets} params={params} onSelect={onSelect} />
+          ) : (
+            <DigestPanel onSelect={onSelect} />
           )}
         </main>
 

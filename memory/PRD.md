@@ -46,8 +46,18 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Crypto limited to curated Binance.US pairs; equities = full US market.
 
 ## Backlog / Next
-- P2: Chart zoom/pan (brush) to focus recent candles + forecast region.
-- P2: Scheduled daily auto-scan digest of top-ranked signals.
+- P3: Email/push delivery of the daily digest (currently in-app only).
+- P3: "Compare models" side-by-side view (mini vs small/base) on GPU.
+
+## Chart brush + daily digest (2026-07-25)
+- ForecastChart: added a recharts `<Brush>` for zoom/pan; default window focuses the
+  most recent ~90 bars + the forecast region (chart re-keys when data changes).
+- Daily digest: APScheduler `AsyncIOScheduler` cron job (DIGEST_HOUR_UTC, default 13:00)
+  runs `generate_digest` — a Kronos batch scan of the watchlist (or featured fallback),
+  stored in `db.digests` (one per day, upserted). Auto-generates on startup if missing.
+- Endpoints: `GET /api/digest/latest`, `POST /api/digest/run` (manual). Frontend Digest
+  tab (DigestPanel) shows generation time, universe, BUY/SELL counts, ranked table, and a
+  Refresh-now button; rows link to the asset chart.
 
 ## Model selector + GPU gating (2026-07-18)
 - `kronos_service` now has a `MODEL_ZOO` (mini/small/base) with per-model tokenizer,
