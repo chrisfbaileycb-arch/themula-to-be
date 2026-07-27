@@ -19,6 +19,8 @@ import market_data
 import kronos_service
 import signals as signal_engine
 import agents
+import connections as conns
+import broker
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -276,6 +278,14 @@ async def digest_run():
 class BotReset(BaseModel):
     initial: float = 100.0
 
+class ConnectionIn(BaseModel):
+    exchange: str
+    credentials: dict
+
+class BotMode(BaseModel):
+    mode: str
+    exchange: Optional[str] = None
+
 BOT_ID = "main"
 CONF_MIN = 55
 
@@ -306,9 +316,12 @@ async def _get_account():
         now = datetime.now(timezone.utc).isoformat()
         acc = {"id": BOT_ID, "initial": 100.0, "cash": 100.0, "vault": 0.0, "position": None,
                "next_threshold": 500.0, "target": 2500.0, "status": "stopped", "symbol": "BTC",
-               "interval": "1h", "last_consensus": None, "last_agents": None, "last_eval_at": None,
+               "interval": "1h", "trading_mode": "paper", "exchange": None,
+               "last_consensus": None, "last_agents": None, "last_eval_at": None,
                "created_at": now, "updated_at": now}
         await db.bot_account.insert_one({**acc})
+    acc.setdefault("trading_mode", "paper")
+    acc.setdefault("exchange", None)
     return acc
 
 
@@ -354,6 +367,18 @@ async def _bot_evaluate(acc):
         nt += 500
 
     equity = round(cash + (pos["qty"] * price if pos else 0), 2)
+
+    live_order = None
+    if trade and acc.get("trading_mode") == "live" and acc.get("exchange"):
+        try:
+            creds = await _get_creds(acc["exchange"])
+            if creds:
+                live_order = await run_in_threadpool(
+                    broker.place_order, acc["exchange"], creds, True, symbol, trade["side"], trade["qty"],
+                )
+        except Exception as e:  # noqa: BLE001
+            live_order = {"ok": False, "order_id": None, "message": f"live route error: {str(e)[:100]}"}
+
     acc.update({"cash": cash, "vault": vault, "position": pos, "next_threshold": nt,
                 "last_consensus": consensus, "last_agents": moa["agents"],
                 "last_eval_at": datetime.now(timezone.utc).isoformat()})
@@ -364,9 +389,9 @@ async def _bot_evaluate(acc):
     log = {"id": str(uuid.uuid4()), "symbol": symbol, "action": action, "confidence": conf,
            "rationale": consensus["rationale"], "price": price, "cash_after": cash,
            "vault_after": vault, "equity_after": equity, "traded": trade is not None,
-           "trade": trade, "created_at": datetime.now(timezone.utc).isoformat()}
+           "trade": trade, "live_order": live_order, "created_at": datetime.now(timezone.utc).isoformat()}
     await db.bot_trades.insert_one({**log})
-    return {"decision": consensus, "agents": moa["agents"], "trade": trade,
+    return {"decision": consensus, "agents": moa["agents"], "trade": trade, "live_order": live_order,
             "cash": cash, "vault": vault, "equity": equity, "position": pos, "price": price}
 
 
@@ -429,7 +454,8 @@ async def bot_reset(body: BotReset):
     now = datetime.now(timezone.utc).isoformat()
     acc = {"id": BOT_ID, "initial": body.initial, "cash": body.initial, "vault": 0.0, "position": None,
            "next_threshold": 500.0, "target": 2500.0, "status": "stopped", "symbol": "BTC",
-           "interval": "1h", "last_consensus": None, "last_agents": None, "last_eval_at": None,
+           "interval": "1h", "trading_mode": "paper", "exchange": None,
+           "last_consensus": None, "last_agents": None, "last_eval_at": None,
            "created_at": now, "updated_at": now}
     await db.bot_account.replace_one({"id": BOT_ID}, {**acc}, upsert=True)
     await db.bot_trades.delete_many({})
@@ -440,6 +466,85 @@ async def bot_reset(body: BotReset):
 async def bot_trades_list(limit: int = 50):
     docs = await db.bot_trades.find({}, {"_id": 0}).sort("created_at", -1).to_list(limit)
     return {"trades": docs}
+
+
+async def _get_creds(exchange):
+    doc = await db.connections.find_one({"exchange": exchange})
+    if not doc:
+        return None
+    return {k: conns.decrypt(v) for k, v in doc["credentials"].items()}
+
+
+@api_router.get("/exchanges")
+async def list_exchanges():
+    return {"exchanges": list(conns.EXCHANGES.values())}
+
+
+@api_router.get("/connections")
+async def list_connections():
+    docs = await db.connections.find({}).to_list(50)
+    out = []
+    for d in docs:
+        meta = conns.EXCHANGES.get(d["exchange"], {})
+        masked = {k: conns.mask(conns.decrypt(v)) for k, v in d["credentials"].items()}
+        out.append({"exchange": d["exchange"], "name": meta.get("name", d["exchange"]),
+                    "masked": masked, "test_supported": meta.get("test_supported", False),
+                    "created_at": d.get("created_at")})
+    return {"connections": out}
+
+
+@api_router.post("/connections")
+async def save_connection(body: ConnectionIn):
+    if body.exchange not in conns.EXCHANGES:
+        raise HTTPException(status_code=400, detail="Unsupported exchange")
+    required = [f["key"] for f in conns.EXCHANGES[body.exchange]["fields"]]
+    if any(not body.credentials.get(k) for k in required):
+        raise HTTPException(status_code=400, detail="Missing required credential fields")
+    enc = {k: conns.encrypt(str(body.credentials[k])) for k in required}
+    doc = {"exchange": body.exchange, "credentials": enc,
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.connections.replace_one({"exchange": body.exchange}, doc, upsert=True)
+    return {"exchange": body.exchange, "status": "saved"}
+
+
+@api_router.delete("/connections/{exchange}")
+async def delete_connection(exchange: str):
+    await db.connections.delete_one({"exchange": exchange})
+    acc = await _get_account()
+    if acc.get("exchange") == exchange:
+        acc["trading_mode"] = "paper"
+        acc["exchange"] = None
+        await _save_account(acc)
+    return {"exchange": exchange, "status": "removed"}
+
+
+@api_router.post("/connections/{exchange}/test")
+async def test_connection(exchange: str):
+    creds = await _get_creds(exchange)
+    if not creds:
+        raise HTTPException(status_code=404, detail="No saved connection for this exchange")
+    result = await run_in_threadpool(conns.test_connection, exchange, creds)
+    return result
+
+
+@api_router.post("/bot/mode")
+async def bot_set_mode(body: BotMode):
+    if body.mode not in ("paper", "live"):
+        raise HTTPException(status_code=400, detail="mode must be 'paper' or 'live'")
+    acc = await _get_account()
+    if body.mode == "live":
+        if not body.exchange:
+            raise HTTPException(status_code=400, detail="exchange required for live mode")
+        doc = await db.connections.find_one({"exchange": body.exchange})
+        if not doc:
+            raise HTTPException(status_code=400, detail="Connect this exchange before enabling live mode")
+        acc["trading_mode"] = "live"
+        acc["exchange"] = body.exchange
+    else:
+        acc["trading_mode"] = "paper"
+        acc["exchange"] = None
+    await _save_account(acc)
+    return {"trading_mode": acc["trading_mode"], "exchange": acc["exchange"]}
 
 
 @api_router.post("/backtest")

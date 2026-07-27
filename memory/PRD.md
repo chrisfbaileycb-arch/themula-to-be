@@ -58,6 +58,17 @@ BUY/SELL/HOLD signals to paste into their own broker.
   Hourly APScheduler `bot_loop` evaluates when running. Frontend Bot tab (BotPanel) with equity/vault/
   total cards, progress bar, controls, live Orchestrator decision + agent votes, and trade log.
 
+## Dashboard exchange connections + live routing (2026-07-27)
+- **Connect tab** (ConnectPanel): users enter exchange API keys from the UI — never in code.
+  Credentials are **Fernet-encrypted at rest** (EXCHANGE_ENC_KEY in .env) and only ever returned masked.
+- Supported venues with in-app setup guides ("pathways" = trade-only perms, disable withdrawals, key URLs):
+  Alpaca (stocks+crypto), Coinbase Advanced, Kraken, Binance.US.
+- Endpoints: `GET /api/exchanges`, `GET/POST /api/connections`, `DELETE /api/connections/{ex}`,
+  `POST /api/connections/{ex}/test` (real read-only check for Alpaca), `POST /api/bot/mode` (paper|live).
+- **Paper ↔ Live toggle** on the account; when LIVE with a saved connection, the bot mirrors each paper
+  trade to the exchange via `broker.place_order`. Alpaca adapter fully implemented (paper+live REST);
+  Coinbase/Kraken/Binance.US return a clear "finalize on your stack" message (UNTESTED without keys).
+
 ## GATED / PENDING
 - **Live real-money execution**: NOT enabled. Requires user to choose an exchange (Coinbase/Kraken/
   Binance.US/Alpaca) and provide trade-scope API keys; then add a LiveBroker adapter behind a safety

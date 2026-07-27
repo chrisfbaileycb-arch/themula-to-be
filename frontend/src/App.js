@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import "@/App.css";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
-import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar, Newspaper, Bot } from "lucide-react";
+import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar, Newspaper, Bot, Plug } from "lucide-react";
 import {
   getAssets, getModels, getCandles, postForecast, getWatchlist, addWatch, removeWatch,
 } from "@/lib/api";
@@ -16,6 +16,7 @@ import { BacktestPanel } from "@/components/BacktestPanel";
 import { ScanPanel } from "@/components/ScanPanel";
 import { DigestPanel } from "@/components/DigestPanel";
 import { BotPanel } from "@/components/BotPanel";
+import { ConnectPanel } from "@/components/ConnectPanel";
 
 const DEFAULT_PARAMS = {
   interval: "1h",
@@ -208,6 +209,13 @@ function App() {
             >
               <Bot className="h-4 w-4" /> Bot
             </button>
+            <button
+              data-testid="tab-connect"
+              onClick={() => setTab("connect")}
+              className={`flex items-center gap-2 px-5 py-3 text-sm font-medium border-b-2 -mb-px transition-colors duration-200 ${tab === "connect" ? "border-[#0F172A] text-[#0F172A]" : "border-transparent text-gray-400 hover:text-gray-600"}`}
+            >
+              <Plug className="h-4 w-4" /> Connect
+            </button>
           </div>
 
           {tab === "chart" ? (
@@ -230,8 +238,10 @@ function App() {
             <ScanPanel watch={watch} assets={assets} params={params} onSelect={onSelect} />
           ) : tab === "digest" ? (
             <DigestPanel onSelect={onSelect} />
-          ) : (
+          ) : tab === "bot" ? (
             <BotPanel />
+          ) : (
+            <ConnectPanel />
           )}
         </main>
 
