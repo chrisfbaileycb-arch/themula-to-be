@@ -33,6 +33,7 @@ export const saveConnection = (exchange, credentials) => client.post("/connectio
 export const deleteConnection = (exchange) => client.delete(`/connections/${exchange}`).then((r) => r.data);
 export const testConnection = (exchange) => client.post(`/connections/${exchange}/test`).then((r) => r.data);
 export const setBotMode = (mode, exchange) => client.post("/bot/mode", { mode, exchange }).then((r) => r.data);
+export const setKillSwitch = (enabled, pct) => client.post("/bot/killswitch", { enabled, pct }).then((r) => r.data);
 export const getWatchlist = () => client.get("/watchlist").then((r) => r.data);
 export const addWatch = (symbol, name) => client.post("/watchlist", { symbol, name }).then((r) => r.data);
 export const removeWatch = (symbol) => client.delete(`/watchlist/${symbol}`).then((r) => r.data);

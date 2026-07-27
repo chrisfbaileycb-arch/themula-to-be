@@ -1,8 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { getBot, botStart, botStop, botStep, botReset, getBotTrades } from "@/lib/api";
+import { getBot, botStart, botStop, botStep, botReset, getBotTrades, setKillSwitch } from "@/lib/api";
 import {
   Loader2, Play, Square, StepForward, RotateCcw, Lock, ShieldAlert, Bot as BotIcon,
-  ArrowUpRight, ArrowDownRight, Minus,
+  ArrowUpRight, ArrowDownRight, Minus, ShieldX,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -64,6 +64,8 @@ export const BotPanel = () => {
   const doStart = async () => { setBusy(true); try { await botStart(); toast.success("Bot started"); await load(); } finally { setBusy(false); } };
   const doStop = async () => { setBusy(true); try { await botStop(); toast.info("Bot stopped"); await load(); } finally { setBusy(false); } };
   const doReset = async () => { setBusy(true); try { await botReset(100); toast.info("Reset to $100"); await load(); } finally { setBusy(false); } };
+  const toggleKs = async () => { try { await setKillSwitch(!acc.kill_switch_enabled, acc.kill_switch_pct); await load(); } catch { toast.error("Failed"); } };
+  const changeKsPct = async (pct) => { try { await setKillSwitch(acc.kill_switch_enabled, pct); await load(); } catch { toast.error("Failed"); } };
 
   if (!state) return <div className="py-16 flex justify-center text-gray-400"><Loader2 className="h-6 w-6 animate-spin" /></div>;
 
@@ -131,6 +133,29 @@ export const BotPanel = () => {
           <div className="h-full bg-[#0F172A] transition-all duration-700" style={{ width: `${pct}%` }} />
         </div>
         <div className="text-[10px] text-gray-400 mt-1">Vault rule: each time cash crosses a $500 milestone, $200 is swept into the locked reserve.</div>
+      </div>
+
+      {/* Kill switch */}
+      <div data-testid="kill-switch" className={`border p-3 mb-5 ${acc.status === "kill_switch" ? "border-red-300 bg-red-50" : "border-gray-200 bg-white"}`}>
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldX className={`h-4 w-4 ${acc.kill_switch_enabled ? "text-red-600" : "text-gray-300"}`} />
+            <span className="text-sm font-semibold text-[#0F172A]">Kill switch</span>
+            {acc.status === "kill_switch" && <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold uppercase bg-red-100 text-red-700">tripped</span>}
+          </div>
+          <button data-testid="ks-toggle" onClick={toggleKs}
+            className={`text-xs font-semibold px-3 py-1 transition-colors ${acc.kill_switch_enabled ? "bg-emerald-50 text-emerald-700" : "bg-gray-100 text-gray-500"}`}>
+            {acc.kill_switch_enabled ? "ARMED" : "OFF"}
+          </button>
+        </div>
+        <div className="flex items-center gap-2 mt-2">
+          <span className="text-[11px] text-gray-500">Flatten &amp; revert to paper if value falls</span>
+          <select data-testid="ks-pct" value={acc.kill_switch_pct} onChange={(e) => changeKsPct(Number(e.target.value))}
+            className="text-xs font-mono border border-gray-200 px-2 py-1 bg-white focus:outline-none">
+            {[10, 15, 20, 25, 30, 40].map((p) => <option key={p} value={p}>{p}%</option>)}
+          </select>
+          <span className="text-[11px] text-gray-500">below its peak (${(state.total_value || 0).toFixed(0)} now).</span>
+        </div>
       </div>
 
       {/* Position */}

@@ -69,7 +69,15 @@ BUY/SELL/HOLD signals to paste into their own broker.
   trade to the exchange via `broker.place_order`. Alpaca adapter fully implemented (paper+live REST);
   Coinbase/Kraken/Binance.US return a clear "finalize on your stack" message (UNTESTED without keys).
 
-## GATED / PENDING
+## Kill switch (2026-07-27)
+- Bot account gains `kill_switch_enabled` (default true), `kill_switch_pct` (default 20), `peak_value`.
+  Each evaluation tracks peak total value; if total falls > pct below peak, the bot flattens the
+  position (mirrors a live SELL when connected) and force-reverts to paper (`status=kill_switch`).
+- `POST /api/bot/killswitch {enabled, pct}`. Frontend Bot tab shows an ARMED/OFF toggle + % selector.
+
+## OUT OF SCOPE (different product)
+- "Vibe / Menu Chain" Deno+Supabase POS subsystem and the POS→landing-page→AI-Phone-Agent goal are a
+  SEPARATE product — not built here (this repo is Python/FastAPI+React trading). Needs its own workspace.
 - **Live real-money execution**: NOT enabled. Requires user to choose an exchange (Coinbase/Kraken/
   Binance.US/Alpaca) and provide trade-scope API keys; then add a LiveBroker adapter behind a safety
   flag + kill switch. Bot is architected paper-first for a clean swap.

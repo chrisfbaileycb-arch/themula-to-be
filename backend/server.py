@@ -286,6 +286,10 @@ class BotMode(BaseModel):
     mode: str
     exchange: Optional[str] = None
 
+class KillSwitch(BaseModel):
+    enabled: bool
+    pct: float = 20.0
+
 BOT_ID = "main"
 CONF_MIN = 55
 
@@ -317,11 +321,15 @@ async def _get_account():
         acc = {"id": BOT_ID, "initial": 100.0, "cash": 100.0, "vault": 0.0, "position": None,
                "next_threshold": 500.0, "target": 2500.0, "status": "stopped", "symbol": "BTC",
                "interval": "1h", "trading_mode": "paper", "exchange": None,
+               "kill_switch_enabled": True, "kill_switch_pct": 20.0, "peak_value": 100.0,
                "last_consensus": None, "last_agents": None, "last_eval_at": None,
                "created_at": now, "updated_at": now}
         await db.bot_account.insert_one({**acc})
     acc.setdefault("trading_mode", "paper")
     acc.setdefault("exchange", None)
+    acc.setdefault("kill_switch_enabled", True)
+    acc.setdefault("kill_switch_pct", 20.0)
+    acc.setdefault("peak_value", acc.get("initial", 100.0))
     return acc
 
 
@@ -367,6 +375,7 @@ async def _bot_evaluate(acc):
         nt += 500
 
     equity = round(cash + (pos["qty"] * price if pos else 0), 2)
+    total = round(equity + vault, 2)
 
     live_order = None
     if trade and acc.get("trading_mode") == "live" and acc.get("exchange"):
@@ -379,20 +388,45 @@ async def _bot_evaluate(acc):
         except Exception as e:  # noqa: BLE001
             live_order = {"ok": False, "order_id": None, "message": f"live route error: {str(e)[:100]}"}
 
-    acc.update({"cash": cash, "vault": vault, "position": pos, "next_threshold": nt,
+    # Kill switch: trailing-drawdown safety floor. If total value falls more than
+    # kill_switch_pct below its peak, flatten any position and force paper mode.
+    peak = max(float(acc.get("peak_value", acc["initial"])), total)
+    ks_enabled = acc.get("kill_switch_enabled", True)
+    ks_pct = float(acc.get("kill_switch_pct", 20.0))
+    kill_event = None
+    if ks_enabled and peak > 0 and total <= peak * (1 - ks_pct / 100.0):
+        was_live = acc.get("trading_mode") == "live" and acc.get("exchange")
+        if pos is not None:
+            cash = round(cash + pos["qty"] * price, 2)
+            if was_live:
+                try:
+                    creds = await _get_creds(acc["exchange"])
+                    if creds:
+                        await run_in_threadpool(broker.place_order, acc["exchange"], creds, True, symbol, "SELL", pos["qty"])
+                except Exception:  # noqa: BLE001
+                    logger.exception("kill-switch live flatten failed")
+            pos = None
+        acc["trading_mode"] = "paper"
+        acc["exchange"] = None
+        acc["status"] = "kill_switch"
+        equity = round(cash, 2)
+        total = round(equity + vault, 2)
+        kill_event = f"KILL SWITCH tripped: value fell past {ks_pct}% below peak ${peak}. Position flattened, reverted to paper."
+
+    acc.update({"cash": cash, "vault": vault, "position": pos, "next_threshold": nt, "peak_value": peak,
                 "last_consensus": consensus, "last_agents": moa["agents"],
                 "last_eval_at": datetime.now(timezone.utc).isoformat()})
-    if equity + vault >= acc["target"]:
+    if acc["status"] != "kill_switch" and total >= acc["target"]:
         acc["status"] = "target_reached"
     await _save_account(acc)
 
     log = {"id": str(uuid.uuid4()), "symbol": symbol, "action": action, "confidence": conf,
-           "rationale": consensus["rationale"], "price": price, "cash_after": cash,
+           "rationale": kill_event or consensus["rationale"], "price": price, "cash_after": cash,
            "vault_after": vault, "equity_after": equity, "traded": trade is not None,
            "trade": trade, "live_order": live_order, "created_at": datetime.now(timezone.utc).isoformat()}
     await db.bot_trades.insert_one({**log})
     return {"decision": consensus, "agents": moa["agents"], "trade": trade, "live_order": live_order,
-            "cash": cash, "vault": vault, "equity": equity, "position": pos, "price": price}
+            "kill_event": kill_event, "cash": cash, "vault": vault, "equity": equity, "position": pos, "price": price}
 
 
 async def _bot_evaluate_safe():
@@ -455,6 +489,7 @@ async def bot_reset(body: BotReset):
     acc = {"id": BOT_ID, "initial": body.initial, "cash": body.initial, "vault": 0.0, "position": None,
            "next_threshold": 500.0, "target": 2500.0, "status": "stopped", "symbol": "BTC",
            "interval": "1h", "trading_mode": "paper", "exchange": None,
+           "kill_switch_enabled": True, "kill_switch_pct": 20.0, "peak_value": body.initial,
            "last_consensus": None, "last_agents": None, "last_eval_at": None,
            "created_at": now, "updated_at": now}
     await db.bot_account.replace_one({"id": BOT_ID}, {**acc}, upsert=True)
@@ -545,6 +580,15 @@ async def bot_set_mode(body: BotMode):
         acc["exchange"] = None
     await _save_account(acc)
     return {"trading_mode": acc["trading_mode"], "exchange": acc["exchange"]}
+
+
+@api_router.post("/bot/killswitch")
+async def bot_killswitch(body: KillSwitch):
+    acc = await _get_account()
+    acc["kill_switch_enabled"] = bool(body.enabled)
+    acc["kill_switch_pct"] = max(1.0, min(90.0, float(body.pct)))
+    await _save_account(acc)
+    return {"kill_switch_enabled": acc["kill_switch_enabled"], "kill_switch_pct": acc["kill_switch_pct"]}
 
 
 @api_router.post("/backtest")
