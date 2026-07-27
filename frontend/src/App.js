@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import "@/App.css";
 import { Toaster } from "@/components/ui/sonner";
 import { toast } from "sonner";
-import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar, Newspaper } from "lucide-react";
+import { Activity, Cpu, Zap, LineChart, FlaskConical, Loader2, Radar, Newspaper, Bot } from "lucide-react";
 import {
   getAssets, getModels, getCandles, postForecast, getWatchlist, addWatch, removeWatch,
 } from "@/lib/api";
@@ -15,6 +15,7 @@ import { SignalCard } from "@/components/SignalCard";
 import { BacktestPanel } from "@/components/BacktestPanel";
 import { ScanPanel } from "@/components/ScanPanel";
 import { DigestPanel } from "@/components/DigestPanel";
+import { BotPanel } from "@/components/BotPanel";
 
 const DEFAULT_PARAMS = {
   interval: "1h",
@@ -125,8 +126,8 @@ function App() {
             <Activity className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h1 className="text-lg font-bold tracking-tight leading-none">KRONOS<span className="text-[#2563EB]">·</span>SIGNAL</h1>
-            <p className="text-[10px] uppercase tracking-[0.2em] text-gray-400 mt-0.5">Foundation-model forecasting</p>
+            <h1 className="text-lg font-bold tracking-tight leading-none">ORCHESTRATOR<span className="text-[#2563EB]"> </span><span className="text-gray-400 font-semibold">of Fortune</span></h1>
+            <p className="text-[10px] uppercase tracking-[0.2em] text-gray-400 mt-0.5">Kronos forecasts · mixture-of-agents</p>
           </div>
         </div>
         <div className="flex items-center gap-4">
@@ -200,6 +201,13 @@ function App() {
             >
               <Newspaper className="h-4 w-4" /> Digest
             </button>
+            <button
+              data-testid="tab-bot"
+              onClick={() => setTab("bot")}
+              className={`flex items-center gap-2 px-5 py-3 text-sm font-medium border-b-2 -mb-px transition-colors duration-200 ${tab === "bot" ? "border-[#0F172A] text-[#0F172A]" : "border-transparent text-gray-400 hover:text-gray-600"}`}
+            >
+              <Bot className="h-4 w-4" /> Bot
+            </button>
           </div>
 
           {tab === "chart" ? (
@@ -220,8 +228,10 @@ function App() {
             <BacktestPanel symbol={symbol} interval={params.interval} params={params} />
           ) : tab === "scan" ? (
             <ScanPanel watch={watch} assets={assets} params={params} onSelect={onSelect} />
-          ) : (
+          ) : tab === "digest" ? (
             <DigestPanel onSelect={onSelect} />
+          ) : (
+            <BotPanel />
           )}
         </main>
 

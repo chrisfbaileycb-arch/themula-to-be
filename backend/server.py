@@ -18,6 +18,7 @@ import pandas as pd
 import market_data
 import kronos_service
 import signals as signal_engine
+import agents
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -271,6 +272,176 @@ async def digest_run():
     return {"digest": doc}
 
 
+# ---------- Mixture of Agents + Autonomous Bot ----------
+class BotReset(BaseModel):
+    initial: float = 100.0
+
+BOT_ID = "main"
+CONF_MIN = 55
+
+
+def _ctx_from_signal(symbol, interval, sig, pred_len):
+    return {
+        "symbol": symbol, "interval": interval, "pred_len": pred_len,
+        "current_price": sig["current_price"], "expected_change_pct": sig["expected_change_pct"],
+        "target_price": sig["target_price"], "horizon_low": sig["horizon_low"],
+        "horizon_high": sig["horizon_high"], "confidence": sig["confidence"],
+    }
+
+
+@api_router.post("/agents/analyze")
+async def agents_analyze(req: ForecastRequest):
+    try:
+        fc, sig, history = await run_in_threadpool(_run_forecast, req)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(e))
+    ctx = _ctx_from_signal(req.symbol, req.interval, sig, req.pred_len)
+    moa = await agents.run_consensus(ctx)
+    return {"symbol": req.symbol, "signal": sig, **moa}
+
+
+async def _get_account():
+    acc = await db.bot_account.find_one({"id": BOT_ID}, {"_id": 0})
+    if not acc:
+        now = datetime.now(timezone.utc).isoformat()
+        acc = {"id": BOT_ID, "initial": 100.0, "cash": 100.0, "vault": 0.0, "position": None,
+               "next_threshold": 500.0, "target": 2500.0, "status": "stopped", "symbol": "BTC",
+               "interval": "1h", "last_consensus": None, "last_agents": None, "last_eval_at": None,
+               "created_at": now, "updated_at": now}
+        await db.bot_account.insert_one({**acc})
+    return acc
+
+
+async def _save_account(acc):
+    acc["updated_at"] = datetime.now(timezone.utc).isoformat()
+    await db.bot_account.replace_one({"id": BOT_ID}, {**acc}, upsert=True)
+
+
+async def _last_price(symbol, interval):
+    candles = await run_in_threadpool(market_data.get_candles, symbol, 2, interval)
+    return float(candles[-1]["close"])
+
+
+async def _bot_evaluate(acc):
+    symbol, interval = acc["symbol"], acc["interval"]
+    req = ForecastRequest(symbol=symbol, interval=interval, lookback=120, pred_len=12, sample_count=6)
+    fc, sig, history = await run_in_threadpool(_run_forecast, req)
+    ctx = _ctx_from_signal(symbol, interval, sig, 12)
+    moa = await agents.run_consensus(ctx)
+    consensus = moa["consensus"]
+    price = float(sig["current_price"])
+    action, conf = consensus["action"], consensus["confidence"]
+
+    cash, vault, pos, nt = acc["cash"], acc["vault"], acc["position"], acc["next_threshold"]
+    trade = None
+    if pos is None and action == "BUY" and conf >= CONF_MIN and cash > 1:
+        spend = round(cash * 0.95, 2)
+        qty = spend / price
+        cash = round(cash - spend, 2)
+        pos = {"qty": qty, "entry": price}
+        trade = {"side": "BUY", "qty": qty, "price": price, "pnl": 0.0}
+    elif pos is not None and action == "SELL":
+        proceeds = pos["qty"] * price
+        pnl = (price - pos["entry"]) * pos["qty"]
+        cash = round(cash + proceeds, 2)
+        trade = {"side": "SELL", "qty": pos["qty"], "price": price, "pnl": round(pnl, 2)}
+        pos = None
+
+    # Vault rule: each time available cash crosses a $500 milestone, sweep $200 into the locked reserve
+    while cash >= nt and cash - 200 >= 0:
+        vault = round(vault + 200, 2)
+        cash = round(cash - 200, 2)
+        nt += 500
+
+    equity = round(cash + (pos["qty"] * price if pos else 0), 2)
+    acc.update({"cash": cash, "vault": vault, "position": pos, "next_threshold": nt,
+                "last_consensus": consensus, "last_agents": moa["agents"],
+                "last_eval_at": datetime.now(timezone.utc).isoformat()})
+    if equity + vault >= acc["target"]:
+        acc["status"] = "target_reached"
+    await _save_account(acc)
+
+    log = {"id": str(uuid.uuid4()), "symbol": symbol, "action": action, "confidence": conf,
+           "rationale": consensus["rationale"], "price": price, "cash_after": cash,
+           "vault_after": vault, "equity_after": equity, "traded": trade is not None,
+           "trade": trade, "created_at": datetime.now(timezone.utc).isoformat()}
+    await db.bot_trades.insert_one({**log})
+    return {"decision": consensus, "agents": moa["agents"], "trade": trade,
+            "cash": cash, "vault": vault, "equity": equity, "position": pos, "price": price}
+
+
+async def _bot_evaluate_safe():
+    try:
+        acc = await _get_account()
+        if acc["status"] == "running":
+            await _bot_evaluate(acc)
+    except Exception:  # noqa: BLE001
+        logger.exception("bot evaluate failed")
+
+
+async def bot_loop():
+    await _bot_evaluate_safe()
+
+
+@api_router.get("/bot")
+async def bot_state():
+    acc = await _get_account()
+    try:
+        price = await _last_price(acc["symbol"], acc["interval"])
+    except Exception:  # noqa: BLE001
+        price = None
+    pos = acc["position"]
+    equity = acc["cash"] + (pos["qty"] * price if (pos and price) else 0)
+    return {"account": acc, "price": price, "equity": round(equity, 2),
+            "total_value": round(equity + acc["vault"], 2)}
+
+
+@api_router.post("/bot/start")
+async def bot_start():
+    acc = await _get_account()
+    if acc["status"] in ("stopped", "target_reached"):
+        acc["status"] = "running"
+        await _save_account(acc)
+    asyncio.create_task(_bot_evaluate_safe())
+    return {"status": acc["status"]}
+
+
+@api_router.post("/bot/stop")
+async def bot_stop():
+    acc = await _get_account()
+    acc["status"] = "stopped"
+    await _save_account(acc)
+    return {"status": "stopped"}
+
+
+@api_router.post("/bot/step")
+async def bot_step():
+    acc = await _get_account()
+    try:
+        return await _bot_evaluate(acc)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("bot step failed")
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@api_router.post("/bot/reset")
+async def bot_reset(body: BotReset):
+    now = datetime.now(timezone.utc).isoformat()
+    acc = {"id": BOT_ID, "initial": body.initial, "cash": body.initial, "vault": 0.0, "position": None,
+           "next_threshold": 500.0, "target": 2500.0, "status": "stopped", "symbol": "BTC",
+           "interval": "1h", "last_consensus": None, "last_agents": None, "last_eval_at": None,
+           "created_at": now, "updated_at": now}
+    await db.bot_account.replace_one({"id": BOT_ID}, {**acc}, upsert=True)
+    await db.bot_trades.delete_many({})
+    return {"status": "reset", "account": acc}
+
+
+@api_router.get("/bot/trades")
+async def bot_trades_list(limit: int = 50):
+    docs = await db.bot_trades.find({}, {"_id": 0}).sort("created_at", -1).to_list(limit)
+    return {"trades": docs}
+
+
 @api_router.post("/backtest")
 async def start_backtest(req: BacktestRequest):
     job_id = str(uuid.uuid4())
@@ -392,6 +563,7 @@ app.add_middleware(
 async def on_startup():
     hour = int(os.environ.get("DIGEST_HOUR_UTC", "13"))
     scheduler.add_job(generate_digest, "cron", hour=hour, minute=0, id="daily_digest", replace_existing=True)
+    scheduler.add_job(bot_loop, "interval", minutes=60, id="bot_loop", replace_existing=True)
     scheduler.start()
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     existing = await db.digests.find_one({"date": today})

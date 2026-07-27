@@ -45,6 +45,27 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - No authentication (open dashboard by design).
 - Crypto limited to curated Binance.US pairs; equities = full US market.
 
+## Rename + Mixture-of-Agents + Autonomous Bot (Phase 1, 2026-07-27)
+- Rebranded app UI to **Orchestrator of Fortune** (Kronos foundation model keeps its name).
+- **Mixture of Agents** (`agents.py`): 3 cheap LLM analyst agents via the Emergent universal key —
+  Momentum (openai gpt-5.4-mini), Risk Manager (anthropic claude-haiku-4-5), Contrarian (gemini-2.5-flash) —
+  each judge a Kronos forecast, then an Orchestrator aggregator synthesizes a BUY/SELL/HOLD consensus.
+  `POST /api/agents/analyze`. Majority-vote fallback on aggregator error.
+- **Autonomous bankroll bot (PAPER mode)**: singleton account in Mongo; Kronos forecast + agent
+  consensus drive long/flat paper trades. Vault rule: each time cash crosses a $500 milestone, sweep
+  $200 into a locked reserve the bot can't spend; start $100, target $2,500 (auto-stops at target).
+  Endpoints: `GET /api/bot`, `POST /api/bot/{start,stop,step,reset}`, `GET /api/bot/trades`.
+  Hourly APScheduler `bot_loop` evaluates when running. Frontend Bot tab (BotPanel) with equity/vault/
+  total cards, progress bar, controls, live Orchestrator decision + agent votes, and trade log.
+
+## GATED / PENDING
+- **Live real-money execution**: NOT enabled. Requires user to choose an exchange (Coinbase/Kraken/
+  Binance.US/Alpaca) and provide trade-scope API keys; then add a LiveBroker adapter behind a safety
+  flag + kill switch. Bot is architected paper-first for a clean swap.
+- **Math extraction / repo review**: BLOCKED — user has not yet provided repository links.
+- Mixture of agents currently uses Emergent key (OpenAI/Anthropic/Gemini). OpenRouter/"Ornith" swap
+  pending user's own key + model confirmation.
+
 ## Backlog / Next
 - P3: Email/push delivery of the daily digest (currently in-app only).
 - P3: "Compare models" side-by-side view (mini vs small/base) on GPU.

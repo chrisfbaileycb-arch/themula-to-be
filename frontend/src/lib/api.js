@@ -19,6 +19,14 @@ export const getBacktestHistory = (symbol) =>
 export const postScan = (body) => client.post("/scan", body).then((r) => r.data);
 export const getDigest = () => client.get("/digest/latest").then((r) => r.data);
 export const runDigest = () => client.post("/digest/run").then((r) => r.data);
+
+export const analyzeAgents = (body) => client.post("/agents/analyze", body).then((r) => r.data);
+export const getBot = () => client.get("/bot").then((r) => r.data);
+export const botStart = () => client.post("/bot/start").then((r) => r.data);
+export const botStop = () => client.post("/bot/stop").then((r) => r.data);
+export const botStep = () => client.post("/bot/step").then((r) => r.data);
+export const botReset = (initial) => client.post("/bot/reset", { initial }).then((r) => r.data);
+export const getBotTrades = () => client.get("/bot/trades").then((r) => r.data);
 export const getWatchlist = () => client.get("/watchlist").then((r) => r.data);
 export const addWatch = (symbol, name) => client.post("/watchlist", { symbol, name }).then((r) => r.data);
 export const removeWatch = (symbol) => client.delete(`/watchlist/${symbol}`).then((r) => r.data);
