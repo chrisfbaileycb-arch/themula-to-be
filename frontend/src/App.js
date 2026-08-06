@@ -127,8 +127,8 @@ function App() {
             <Activity className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h1 className="text-lg font-bold tracking-tight leading-none">ORCHESTRATOR<span className="text-[#2563EB]"> </span><span className="text-gray-400 font-semibold">of Fortune</span></h1>
-            <p className="text-[10px] uppercase tracking-[0.2em] text-gray-400 mt-0.5">Kronos forecasts · mixture-of-agents</p>
+            <h1 className="text-lg font-bold tracking-tight leading-none">LOUIE<span className="text-[#2563EB]">.</span></h1>
+            <p className="text-[10px] uppercase tracking-[0.2em] text-gray-400 mt-0.5">The AI Trading Platform</p>
           </div>
         </div>
         <div className="flex items-center gap-4">
