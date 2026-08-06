@@ -85,6 +85,13 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Mixture of agents currently uses Emergent key (OpenAI/Anthropic/Gemini). OpenRouter/"Ornith" swap
   pending user's own key + model confirmation.
 
+## Discord alerts (2026-08-06)
+- `notify.py` (webhook POST + signal/digest embeds). Settings stored in `app_settings` (key "discord"),
+  webhook Fernet-encrypted, returned masked. Endpoints: `GET/POST/DELETE /api/discord`, `POST /api/discord/test`.
+- Auto-push hooked into `generate_digest` (daily digest) and `_bot_evaluate` (actionable non-HOLD signals,
+  gated by enabled + events + min_confidence). Frontend DiscordCard in the Connect tab. Tested 100% (iteration_2).
+- Delivery to a real channel needs the user's own webhook URL (external; graceful-failure path verified).
+
 ## Backlog / Next
 - P3: Email/push delivery of the daily digest (currently in-app only).
 - P3: "Compare models" side-by-side view (mini vs small/base) on GPU.
