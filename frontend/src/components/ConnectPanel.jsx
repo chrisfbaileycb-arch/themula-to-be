@@ -6,6 +6,7 @@ import {
   Loader2, Plug, CheckCircle2, XCircle, Trash2, ShieldCheck, ShieldAlert, ChevronDown, ExternalLink, Radio,
 } from "lucide-react";
 import { toast } from "sonner";
+import { DiscordCard } from "@/components/DiscordCard";
 
 const ExchangeCard = ({ ex, connection, onSaved, onDeleted, mode, activeExchange, onGoLive }) => {
   const [form, setForm] = useState({});
@@ -196,6 +197,8 @@ export const ConnectPanel = () => {
           <span className="text-[11px] text-gray-400">Connect an exchange below, then “Set bot live here”.</span>
         )}
       </div>
+
+      <DiscordCard />
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {exchanges.map((ex) => (

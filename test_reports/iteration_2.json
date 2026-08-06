@@ -1,0 +1,40 @@
+{
+  "summary": "Discord alerts feature (backend CRUD + frontend UI) + LOUIE rename smoke test. Backend: 7/7 pytest cases pass (default GET, save+mask, non-https reject, /test-without-webhook 400, /test-with-fake-webhook 400 graceful (not 500), delete, settings-preserve-webhook). Frontend: LOUIE header + 'The AI Trading Platform' subtitle render. All 6 tabs (tab-chart, tab-backtest, tab-scan, tab-digest, tab-bot, tab-connect) present. Discord card renders in Connect tab above exchange grid. Full save→mask→toggle→test→disconnect cycle works. All 4 exchange cards (alpaca/coinbase/kraken/binanceus) still render. Cleanup done (DELETE /api/discord).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "DiscordCard Min-conf <select>",
+        "issues": ["React hydration warning: '<span> cannot be a child of <option>' — this is caused by Emergent's dev instrumentation wrapping option text with <span>. It is a benign dev-mode console warning only; not visible to end users and no production impact. Optional: replace native <select> with a shadcn Select to avoid the warning in dev overlay."]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_discord.py",
+    "/app/test_reports/pytest/discord_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py save_discord: correctly encrypts with Fernet via conns.encrypt and stores only masked tail; GET never returns plaintext. Verified via test — good.",
+    "server.py test_discord: wraps send_webhook in try/except and converts network failures to HTTP 400 ('Failed to reach the webhook URL') and Discord rejections to 400 ('Discord rejected the webhook'); no path returns 500 for a bad URL — good.",
+    "DiscordCard.jsx: saves settings via full-body POST including webhook_url only when user provided new one — matches backend behavior that preserves existing encrypted webhook when webhook_url is omitted. Verified in test_save_settings_without_new_url_preserves_webhook.",
+    "notify.signal_embed + digest_embed footer already updated to 'LOUIE · The AI Trading Platform' — consistent with rename.",
+    "Minor code-quality: notify.send_webhook uses sync `requests.post` but is called via run_in_threadpool from FastAPI endpoints — acceptable pattern.",
+    "Non-blocking: min-conf <select> triggers a full save() on every change. Consider debouncing to avoid spamming the endpoint if user scrolls through options."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_discord.py (created)"
+  ],
+  "success_rate": {"backend": "100% (7/7 pytest)", "frontend": "100% (rename + all tabs + full discord CRUD flow verified)"},
+  "test_credentials": "n/a - app is unauthenticated by design",
+  "seed_data_creation": "Each test uses a fake Discord webhook URL and cleans up via DELETE /api/discord (autouse fixture + final curl DELETE).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend Discord tests at /app/backend/tests/test_discord.py — run `python -m pytest tests/test_discord.py -n 0 -v`. Real Discord delivery could not be verified (no real webhook available); only graceful-failure path is tested. Existing Kronos/backtest suite at backend_test.py from iteration_1 is still in place. Frontend tab data-testid for the Forecast tab is `tab-chart` (NOT tab-forecast) — small mismatch with the problem statement.",
+  "rca of the issue": "n/a — feature works end-to-end. Only cosmetic dev-overlay hydration warning noted."
+}

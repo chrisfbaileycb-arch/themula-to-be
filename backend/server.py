@@ -21,6 +21,7 @@ import signals as signal_engine
 import agents
 import connections as conns
 import broker
+import notify
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -254,6 +255,7 @@ async def generate_digest():
     }
     await db.digests.replace_one({"date": date_str}, {**doc}, upsert=True)
     logger.info("digest generated for %s (%d assets)", date_str, len(scan_res["results"]))
+    await _notify_digest(doc)
     return doc
 
 
@@ -289,6 +291,12 @@ class BotMode(BaseModel):
 class KillSwitch(BaseModel):
     enabled: bool
     pct: float = 20.0
+
+class DiscordIn(BaseModel):
+    webhook_url: Optional[str] = None
+    enabled: bool = True
+    events: dict = {"signals": True, "digest": True}
+    min_confidence: int = 60
 
 BOT_ID = "main"
 CONF_MIN = 55
@@ -425,6 +433,11 @@ async def _bot_evaluate(acc):
            "vault_after": vault, "equity_after": equity, "traded": trade is not None,
            "trade": trade, "live_order": live_order, "created_at": datetime.now(timezone.utc).isoformat()}
     await db.bot_trades.insert_one({**log})
+    if consensus["action"] != "HOLD" and not kill_event:
+        await _notify_signal(symbol, interval, {
+            "action": consensus["action"], "confidence": consensus["confidence"],
+            "expected_change_pct": sig["expected_change_pct"], "target_price": sig["target_price"],
+        })
     return {"decision": consensus, "agents": moa["agents"], "trade": trade, "live_order": live_order,
             "kill_event": kill_event, "cash": cash, "vault": vault, "equity": equity, "position": pos, "price": price}
 
@@ -501,6 +514,92 @@ async def bot_reset(body: BotReset):
 async def bot_trades_list(limit: int = 50):
     docs = await db.bot_trades.find({}, {"_id": 0}).sort("created_at", -1).to_list(limit)
     return {"trades": docs}
+
+
+# ---------- Discord alerts ----------
+async def _discord_settings():
+    return await db.app_settings.find_one({"key": "discord"}, {"_id": 0})
+
+
+async def _notify_signal(symbol, interval, signal):
+    s = await _discord_settings()
+    if not s or not s.get("enabled") or not s.get("events", {}).get("signals"):
+        return
+    if signal.get("action") == "HOLD":
+        return
+    if signal.get("confidence", 0) < s.get("min_confidence", 0):
+        return
+    try:
+        url = conns.decrypt(s["webhook"])
+        await run_in_threadpool(notify.send_webhook, url, None, [notify.signal_embed(symbol, interval, signal)])
+    except Exception:  # noqa: BLE001
+        logger.exception("discord signal push failed")
+
+
+async def _notify_digest(digest):
+    s = await _discord_settings()
+    if not s or not s.get("enabled") or not s.get("events", {}).get("digest"):
+        return
+    try:
+        url = conns.decrypt(s["webhook"])
+        await run_in_threadpool(notify.send_webhook, url, None, [notify.digest_embed(digest)])
+    except Exception:  # noqa: BLE001
+        logger.exception("discord digest push failed")
+
+
+@api_router.get("/discord")
+async def get_discord():
+    s = await _discord_settings()
+    if not s:
+        return {"configured": False, "enabled": False, "events": {"signals": True, "digest": True}, "min_confidence": 60}
+    return {"configured": True, "enabled": s.get("enabled", False),
+            "events": s.get("events", {}), "min_confidence": s.get("min_confidence", 60),
+            "webhook_masked": s.get("webhook_masked", "••••")}
+
+
+@api_router.post("/discord")
+async def save_discord(body: DiscordIn):
+    existing = await db.app_settings.find_one({"key": "discord"})
+    doc = {"key": "discord", "enabled": bool(body.enabled),
+           "events": body.events or {"signals": True, "digest": True},
+           "min_confidence": int(body.min_confidence)}
+    if body.webhook_url:
+        if not body.webhook_url.startswith("https://"):
+            raise HTTPException(status_code=400, detail="Webhook URL must start with https://")
+        doc["webhook"] = conns.encrypt(body.webhook_url)
+        tail = body.webhook_url.rstrip("/").split("/")[-1]
+        doc["webhook_masked"] = "••••" + tail[-6:] if len(tail) > 6 else "••••"
+    elif existing and existing.get("webhook"):
+        doc["webhook"] = existing["webhook"]
+        doc["webhook_masked"] = existing.get("webhook_masked", "••••")
+    else:
+        raise HTTPException(status_code=400, detail="A webhook URL is required")
+    await db.app_settings.replace_one({"key": "discord"}, doc, upsert=True)
+    return {"status": "saved", "enabled": doc["enabled"]}
+
+
+@api_router.delete("/discord")
+async def delete_discord():
+    await db.app_settings.delete_one({"key": "discord"})
+    return {"status": "removed"}
+
+
+@api_router.post("/discord/test")
+async def test_discord():
+    s = await _discord_settings()
+    if not s or not s.get("webhook"):
+        raise HTTPException(status_code=400, detail="Save a webhook URL first")
+    try:
+        url = conns.decrypt(s["webhook"])
+        ok = await run_in_threadpool(
+            notify.send_webhook, url,
+            "🔔 LOUIE test alert — Discord notifications are wired up.", None,
+        )
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="Failed to reach the webhook URL")
+    if not ok:
+        raise HTTPException(status_code=400, detail="Discord rejected the webhook (check the URL)")
+    return {"status": "sent"}
 
 
 async def _get_creds(exchange):
