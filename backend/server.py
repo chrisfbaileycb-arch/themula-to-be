@@ -593,7 +593,7 @@ async def test_discord():
         url = conns.decrypt(s["webhook"])
         ok = await run_in_threadpool(
             notify.send_webhook, url,
-            "🔔 LOUIE test alert — Discord notifications are wired up.", None,
+            "🔔 MOOLA test alert — Discord notifications are wired up.", None,
         )
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="Failed to reach the webhook URL")

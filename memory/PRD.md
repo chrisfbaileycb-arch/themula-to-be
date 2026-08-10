@@ -93,6 +93,14 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Delivery to a real channel needs the user's own webhook URL (external; graceful-failure path verified).
 
 ## Backlog / Next
+## Rebrand to MOOLA + Dow 30 built-in (2026-08-10)
+- Renamed app UI/branding from "LOUIE" to **MOOLA** (header, browser tab title, Discord embed footers + test message).
+- Expanded featured instrument universe (`market_data.ASSETS`) from 15 to 43: added index ETFs
+  DIA (Dow Jones 30), QQQ (Nasdaq 100) alongside SPY, plus the full Dow Jones Industrial Average 30
+  components (AMGN, AXP, BA, CAT, CRM, CSCO, CVX, DIS, GS, HD, HON, IBM, JNJ, JPM, KO, MCD, MMM, MRK,
+  NKE, PG, SHW, TRV, UNH, V, VZ, WMT, etc.). Full US-market Yahoo search still covers any other ticker.
+  Verified DIA pulls real candles via yfinance.
+
 - P3: Email/push delivery of the daily digest (currently in-app only).
 - P3: "Compare models" side-by-side view (mini vs small/base) on GPU.
 

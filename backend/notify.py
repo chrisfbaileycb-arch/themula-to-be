@@ -26,7 +26,7 @@ def signal_embed(symbol, interval, signal, source="Kronos + agents"):
             {"name": "Expected move", "value": f"{signal.get('expected_change_pct', 0)}%", "inline": True},
             {"name": "Target", "value": f"{signal.get('target_price', '—')}", "inline": True},
         ],
-        "footer": {"text": f"LOUIE · The AI Trading Platform · {source}"},
+        "footer": {"text": f"MOOLA · The AI Trading Platform · {source}"},
     }
 
 
@@ -39,5 +39,5 @@ def digest_embed(digest):
         "title": f"Daily Signal Digest — {digest.get('date', '')}",
         "description": "\n".join(lines) or "No signals.",
         "color": 0x2563EB,
-        "footer": {"text": "LOUIE · The AI Trading Platform"},
+        "footer": {"text": "MOOLA · The AI Trading Platform"},
     }
