@@ -92,6 +92,14 @@ BUY/SELL/HOLD signals to paste into their own broker.
   gated by enabled + events + min_confidence). Frontend DiscordCard in the Connect tab. Tested 100% (iteration_2).
 - Delivery to a real channel needs the user's own webhook URL (external; graceful-failure path verified).
 
+## Instrument groups + real index forecasting (2026-08-10)
+- AssetSelector now renders group tabs (Crypto / Indices / Dow 30 / Stocks) derived from an
+  `asset["group"]` field, keeping the 46-instrument list tidy; full-US-market search still spans all.
+- Added real market indices (not just ETFs) to `market_data.ASSETS`, type "index":
+  ^DJI (Dow Jones Industrial Average), ^GSPC (S&P 500), ^IXIC (Nasdaq Composite) — served via yfinance.
+  Verified end-to-end: ^DJI candles + a real Kronos-mini forecast (median OHLC + p10/p90 bands).
+  Indices get a distinct Landmark icon in the selector.
+
 ## Backlog / Next
 ## Rebrand to MOOLA + Dow 30 built-in (2026-08-10)
 - Renamed app UI/branding from "LOUIE" to **MOOLA** (header, browser tab title, Discord embed footers + test message).
