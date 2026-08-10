@@ -187,6 +187,63 @@ def search_symbols(query, limit=12):
     return out
 
 
+def get_movers():
+    """24h % change across the featured universe (crypto via Binance.US, equities/indices via yfinance)."""
+    import json as _json
+    crypto = [a for a in ASSETS if a["type"] == "crypto"]
+    others = [a for a in ASSETS if a["type"] != "crypto"]
+    out = []
+
+    # ---- Crypto: single Binance.US 24hr ticker call ----
+    try:
+        pairs = [a["pair"] for a in crypto]
+        r = requests.get(
+            "https://api.binance.us/api/v3/ticker/24hr",
+            params={"symbols": _json.dumps(pairs, separators=(",", ":"))},
+            timeout=15,
+        )
+        r.raise_for_status()
+        data = {d["symbol"]: d for d in r.json()}
+        for a in crypto:
+            d = data.get(a["pair"])
+            if not d:
+                continue
+            out.append({
+                "symbol": a["symbol"], "name": a["name"], "type": a["type"], "group": a.get("group", "crypto"),
+                "price": float(d["lastPrice"]), "change_pct": round(float(d["priceChangePercent"]), 2),
+            })
+    except Exception:
+        pass
+
+    # ---- Equities + indices: batched yfinance daily download ----
+    try:
+        syms = [a["pair"] for a in others]
+        df = yf.download(
+            " ".join(syms), period="5d", interval="1d",
+            group_by="ticker", threads=True, progress=False, auto_adjust=False,
+        )
+        for a in others:
+            try:
+                sub = df[a["pair"]].dropna()
+                if len(sub) < 2:
+                    continue
+                prev = float(sub["Close"].iloc[-2])
+                last = float(sub["Close"].iloc[-1])
+                chg = ((last - prev) / prev * 100) if prev else 0.0
+                out.append({
+                    "symbol": a["symbol"], "name": a["name"], "type": a["type"], "group": a.get("group", "stock"),
+                    "price": last, "change_pct": round(chg, 2),
+                })
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    return out
+
+
+
+
 def candles_to_df(candles):
     df = pd.DataFrame(candles)
     df["timestamps"] = pd.to_datetime(df["timestamp"])

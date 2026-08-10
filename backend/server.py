@@ -1,5 +1,6 @@
 import os
 import uuid
+import time
 import asyncio
 import logging
 from pathlib import Path
@@ -105,6 +106,21 @@ async def get_assets():
 async def search(q: str):
     results = await run_in_threadpool(market_data.search_symbols, q)
     return {"query": q, "results": results}
+
+
+_MOVERS_CACHE = {"ts": 0.0, "data": None}
+
+
+@api_router.get("/movers")
+async def movers():
+    """Top gainers/losers (24h % change) across the featured universe. Cached ~5 min."""
+    now = time.time()
+    if _MOVERS_CACHE["data"] is not None and (now - _MOVERS_CACHE["ts"]) < 300:
+        return {"movers": _MOVERS_CACHE["data"], "cached": True}
+    data = await run_in_threadpool(market_data.get_movers)
+    _MOVERS_CACHE["data"] = data
+    _MOVERS_CACHE["ts"] = now
+    return {"movers": data, "cached": False}
 
 
 @api_router.get("/candles")

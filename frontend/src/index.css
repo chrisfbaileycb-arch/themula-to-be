@@ -109,3 +109,18 @@ code, .font-mono {
         border-bottom-color: inherit;
     }
 }
+
+/* Movers ticker marquee */
+@keyframes moola-marquee {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+.moola-marquee-track {
+  display: inline-flex;
+  white-space: nowrap;
+  animation: moola-marquee 60s linear infinite;
+  will-change: transform;
+}
+.moola-marquee-wrap:hover .moola-marquee-track {
+  animation-play-state: paused;
+}

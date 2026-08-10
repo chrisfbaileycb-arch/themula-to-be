@@ -8,6 +8,8 @@ import {
 } from "@/lib/api";
 import { DisclaimerBanner } from "@/components/DisclaimerBanner";
 import { AssetSelector } from "@/components/AssetSelector";
+import { MoversStrip } from "@/components/MoversStrip";
+import { AgentConsensusCard } from "@/components/AgentConsensusCard";
 import { ForecastControls } from "@/components/ForecastControls";
 import { Watchlist } from "@/components/Watchlist";
 import { ForecastChart } from "@/components/ForecastChart";
@@ -144,6 +146,8 @@ function App() {
         </div>
       </header>
 
+      <MoversStrip onSelect={onSelect} />
+
       {/* Body grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-gray-200">
         {/* Sidebar */}
@@ -168,6 +172,7 @@ function App() {
             onRemove={onRemoveWatch}
             onAdd={onAddWatch}
             canAdd={!inWatch}
+            assets={assets}
           />
         </aside>
 
@@ -248,6 +253,13 @@ function App() {
         {/* Signal panel */}
         <section className="lg:col-span-3 bg-white flex flex-col">
           <SignalCard symbol={symbol} interval={params.interval} signal={signal} params={params} />
+          <AgentConsensusCard
+            symbol={symbol}
+            interval={params.interval}
+            params={params}
+            isIndex={asset?.type === "index" || asset?.group === "index"}
+            assetName={asset?.name}
+          />
         </section>
       </div>
     </div>

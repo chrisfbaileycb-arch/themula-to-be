@@ -100,6 +100,19 @@ BUY/SELL/HOLD signals to paste into their own broker.
   Verified end-to-end: ^DJI candles + a real Kronos-mini forecast (median OHLC + p10/p90 bands).
   Indices get a distinct Landmark icon in the selector.
 
+## Movers strip + Index/Agent Consensus card + Watchlist groups (2026-08-10)
+- **MoversStrip** (under header): dark scrolling ticker of 24h % change across all 46 featured
+  instruments (green/red), with a top gainer/loser badge; each pill click selects that instrument.
+  Backed by new `GET /api/movers` (crypto via one Binance.US 24hr call, equities/indices via a
+  batched yfinance daily download) with a ~5-min in-memory TTL cache. Refreshes every 5 min client-side.
+- **AgentConsensusCard** (right column, below SignalCard): runs the Mixture-of-Agents
+  (`POST /api/agents/analyze`) on the currently selected instrument — Momentum (gpt-5.4-mini),
+  Risk Manager (claude-haiku-4-5), Contrarian (gemini-2.5-flash) + Orchestrator synthesis. Labeled
+  "Market Consensus / top-down read" when an index is selected (^DJI/^GSPC/^IXIC), else "Agent Consensus".
+  Uses light params (lookback 120, pred_len 12, samples 6) → ~18-25s. Verified on ^DJI.
+- **Watchlist grouping**: watchlist rows now bucketed under Crypto / Indices / Dow 30 / Stocks
+  headers (group looked up from the assets universe; unknown tickers default to Stocks).
+
 ## Backlog / Next
 ## Rebrand to MOOLA + Dow 30 built-in (2026-08-10)
 - Renamed app UI/branding from "LOUIE" to **MOOLA** (header, browser tab title, Discord embed footers + test message).
