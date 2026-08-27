@@ -1,0 +1,6 @@
+{
+  "name": "Moola - AI Trading Platform",
+  "description": "AI-powered trading signals, Kronos multi-path time-series forecasting, Mixture-of-Agents consensus, backtesting, and portfolio bot automation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
