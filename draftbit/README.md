@@ -94,7 +94,8 @@ Draftbit runs Claude Code threads inside the app sandbox on your connected Claud
 Paste this into a thread in the Draftbit project to have it do the wiring:
 
 > Connect this app to the Moola API. Read `draftbit/README.md` and `draftbit/openapi.json`
-> from https://github.com/chrisfbaileycb-arch/themula-to-be (branch `main`). Create a REST
+> from https://github.com/chrisfbaileycb-arch/themula-to-be (branch `main` once PR #1 is merged;
+> until then branch `claude/mullah-draft-bit-unify-5a82tt`). Create a REST
 > service named Moola with base URL `<YOUR_HOST>/api` and an `x-api-key` header bound to a
 > `MOOLA_API_KEY` constant. Create the endpoints listed in section 2. Add
 > `draftbit/custom-code/moolaApi.js` as a custom code file. Bind the Home screen to
