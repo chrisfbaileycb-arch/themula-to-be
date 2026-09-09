@@ -45,3 +45,7 @@ export const testDiscord = () => client.post("/discord/test").then((r) => r.data
 export const getWatchlist = () => client.get("/watchlist").then((r) => r.data);
 export const addWatch = (symbol, name) => client.post("/watchlist", { symbol, name }).then((r) => r.data);
 export const removeWatch = (symbol) => client.delete(`/watchlist/${symbol}`).then((r) => r.data);
+
+// Added for the Draftbit unification: liveness + single-call home payload.
+export const getHealth = () => client.get("/health").then((r) => r.data);
+export const getMobileOverview = () => client.get("/mobile/overview").then((r) => r.data);

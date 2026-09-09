@@ -169,3 +169,28 @@ BUY/SELL/HOLD signals to paste into their own broker.
 - Frontend `BacktestPanel` polls every 2s, shows a progress bar, and allows deeper
   backtests (anchors 4/6/8/12, full user params — no 60s ingress cap). Verified a
   107s deep backtest completes successfully via polling.
+
+## Draftbit unification (2026-09-09)
+- Product split made explicit: this repo is the **Moola API + web console**; the **Draftbit build is the UI**.
+  Draftbit talks to Moola over HTTPS JSON only. Full wiring guide: `draftbit/README.md`.
+- Server hardening for a mobile client: `PORT`/`CORS_ORIGINS` env config, opt-in `MOOLA_API_KEY`
+  gate (`x-api-key` or Bearer, timing-safe compare; `/health`, `/openapi.json`, `/` stay public),
+  JSON 404 for unknown `/api` routes, JSON error handler, `dotenv` loaded.
+- New endpoints: `GET /api/health`, `GET /api/openapi.json` (servers rewritten to answering host),
+  `GET /api/mobile/overview` (bot + watchlist + movers + digest in one call for the Home screen).
+- `draftbit/openapi.json` (OpenAPI 3.1, every route + schemas), `draftbit/custom-code/moolaApi.js`
+  (dependency-free fetch client for Draftbit custom code: key header, timeouts, backtest polling,
+  forecast→chart rows, copy-to-broker text), `scripts/smoke.mjs` (`npm run smoke`).
+- Web build repaired: `src/App.jsx` + `src/index.css` were missing (Vite build failed). Replaced with
+  a minimal API console (status, base URL to paste into Draftbit, endpoint catalogue). `date-fns`
+  pinned to v3 to satisfy `react-day-picker@8` peer range so `npm install` resolves.
+- `Dockerfile` + `.env.example` for a public deployment; the Draftbit service points at `<host>/api`.
+- Not possible from the Claude Code web session: reading or editing the Draftbit project. Draftbit's
+  hosts are blocked by the session network policy and no Draftbit connector exists. The Claude
+  subscription connected in Draftbit → Settings → AI Providers runs Claude *inside* Draftbit, not
+  the other way round. Section 5 of `draftbit/README.md` has the prompt for that thread.
+- Agent skills added under `.claude/skills/` (2026-09-09): `moola-draftbit-integration` (authored here:
+  the API contract as a skill, so the Claude thread inside Draftbit and any other assistant get the same
+  rules) and `expo-data-fetching` (vendored MIT from expo/skills, reviewed, provenance recorded). Sourced
+  via the user's fork of VoltAgent/awesome-agent-skills, which is an index of links, not skill files, and
+  contains nothing Draftbit-specific.
