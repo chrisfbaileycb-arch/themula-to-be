@@ -194,3 +194,11 @@ BUY/SELL/HOLD signals to paste into their own broker.
   rules) and `expo-data-fetching` (vendored MIT from expo/skills, reviewed, provenance recorded). Sourced
   via the user's fork of VoltAgent/awesome-agent-skills, which is an index of links, not skill files, and
   contains nothing Draftbit-specific.
+- Follow-up (2026-09-09, session 2): `.env.example` had been swallowed by the `.env.*` gitignore rule and
+  never reached the branch; un-ignored and committed. Synthetic candle fallback (used whenever Binance/Yahoo
+  are unreachable) now anchors its walk to absolute interval bars over a fixed 1000-bar window and rescales
+  to the baseline price, so `/candles` at any limit, `/forecast` history and `signal.current_price` agree
+  (previously the tail price depended on the requested length, so the Asset screen's chart and signal
+  card disagreed in any sandbox without market access). Verified: typecheck, build, `npm run smoke` 20/20
+  against the production bundle. Not verified here: Docker image build (no daemon in the session
+  sandbox) and a public HTTPS deploy (no host credentials available in the session).

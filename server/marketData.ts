@@ -155,21 +155,26 @@ const BASE_PRICES: Record<string, number> = {
   TSLA: 345,
 };
 
+// Fallback candles when Binance/Yahoo are unreachable. The walk is anchored to absolute bar
+// boundaries and generated over a fixed window ending at the current bar, so every caller
+// (/candles at any limit, /forecast at any lookback, /backtest) sees the same prices for the
+// same symbol + interval, and the tail always ends near the symbol's baseline price.
+const SYNTHETIC_WINDOW_BARS = 1000;
+
 export function generateRealisticCandles(symbol: string, limit: number = 200, interval: string = '1h'): Candle[] {
   const stepMs = INTERVALS[interval]?.stepMs || 3600 * 1000;
   const base = BASE_PRICES[symbol.toUpperCase()] || BASE_PRICES[symbol] || 150;
-  const now = Date.now();
-  const startTime = now - limit * stepMs;
+  const bars = Math.max(1, Math.min(limit, SYNTHETIC_WINDOW_BARS));
+  const lastBar = Math.floor(Date.now() / stepMs); // aligned to the interval boundary
+  const firstBar = lastBar - SYNTHETIC_WINDOW_BARS + 1;
 
-  let currentClose = base * 0.92;
-  const candles: Candle[] = [];
+  let currentClose = base;
+  const raw: Candle[] = [];
   const volBase = base > 1000 ? 500 : 50000;
-
-  // Pseudo-random deterministic walk
   const symSeed = symbol.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
 
-  for (let i = 0; i < limit; i++) {
-    const t = startTime + i * stepMs;
+  for (let bar = firstBar; bar <= lastBar; bar++) {
+    const i = bar; // absolute bar index keeps the series stable across calls and limits
     const wave = Math.sin((i + symSeed) / 12) * 0.008 + Math.cos((i * 1.5 + symSeed) / 7) * 0.006;
     const noise = (Math.sin(i * 37 + symSeed) * 0.5 + 0.5 - 0.48) * 0.018;
     const change = wave + noise;
@@ -182,16 +187,20 @@ export function generateRealisticCandles(symbol: string, limit: number = 200, in
     const volume = Math.round(volBase * (0.7 + (Math.sin(i * 23) + 1) * 0.6));
 
     currentClose = close;
-    candles.push({
-      timestamp: new Date(t).toISOString(),
-      open: Number(open.toFixed(open > 10 ? 2 : 4)),
-      high: Number(high.toFixed(high > 10 ? 2 : 4)),
-      low: Number(low.toFixed(low > 10 ? 2 : 4)),
-      close: Number(close.toFixed(close > 10 ? 2 : 4)),
-      volume,
-    });
+    raw.push({ timestamp: new Date(bar * stepMs).toISOString(), open, high, low, close, volume });
   }
-  return candles;
+
+  // Rescale so the latest close sits at the baseline price whatever the window drift did.
+  const scale = base / raw[raw.length - 1].close;
+  const fmt = (v: number) => Number((v * scale).toFixed(v * scale > 10 ? 2 : 4));
+  return raw.slice(-bars).map((c) => ({
+    timestamp: c.timestamp,
+    open: fmt(c.open),
+    high: fmt(c.high),
+    low: fmt(c.low),
+    close: fmt(c.close),
+    volume: c.volume,
+  }));
 }
 
 export async function fetchBinanceCandles(pair: string, interval: string, limit: number): Promise<Candle[]> {
