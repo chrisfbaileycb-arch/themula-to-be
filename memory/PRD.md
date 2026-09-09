@@ -189,3 +189,8 @@ BUY/SELL/HOLD signals to paste into their own broker.
   hosts are blocked by the session network policy and no Draftbit connector exists. The Claude
   subscription connected in Draftbit → Settings → AI Providers runs Claude *inside* Draftbit, not
   the other way round. Section 5 of `draftbit/README.md` has the prompt for that thread.
+- Agent skills added under `.claude/skills/` (2026-09-09): `moola-draftbit-integration` (authored here:
+  the API contract as a skill, so the Claude thread inside Draftbit and any other assistant get the same
+  rules) and `expo-data-fetching` (vendored MIT from expo/skills, reviewed, provenance recorded). Sourced
+  via the user's fork of VoltAgent/awesome-agent-skills, which is an index of links, not skill files, and
+  contains nothing Draftbit-specific.

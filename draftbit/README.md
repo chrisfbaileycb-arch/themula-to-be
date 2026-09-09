@@ -102,7 +102,26 @@ Paste this into a thread in the Draftbit project to have it do the wiring:
 > `/bot` and `/bot/trades`, and the Backtest screen to `runBacktestAndWait`. Keep the existing
 > visual design; only add data bindings.
 
-## 6. Verify
+## 6. Agent skills that travel with the repo
+
+`.claude/skills/` is picked up automatically by Claude Code (and by the Claude thread inside
+Draftbit once it clones this repo). Other assistants read the same folders from the paths listed in
+the awesome-agent-skills index (`.cursor/skills/`, `.agents/skills/`, and so on).
+
+| Skill | Source | Purpose |
+|---|---|---|
+| `moola-draftbit-integration` | this repo | The Moola contract: auth header, base URL, screen→endpoint map, shapes, display rules |
+| `expo-data-fetching` | [expo/skills](https://github.com/expo/skills) (MIT, vendored, see `PROVENANCE.md`) | The client-side pattern the Draftbit/Expo app should follow when calling Moola |
+
+Worth installing on the Draftbit side but not vendored (large, profiling-oriented):
+[callstackincubator/react-native-best-practices](https://github.com/callstackincubator/agent-skills)
+for FPS, list virtualization and bundle size once the screens exist.
+
+Both came from the curated index at
+[chrisfbaileycb-arch/awesome-agent-skills](https://github.com/chrisfbaileycb-arch/awesome-agent-skills).
+Nothing in that index targets Draftbit directly; Draftbit exports Expo, so the Expo skills apply.
+
+## 7. Verify
 
 ```
 MOOLA_BASE_URL=https://<your-host>/api MOOLA_API_KEY=<key> npm run smoke
