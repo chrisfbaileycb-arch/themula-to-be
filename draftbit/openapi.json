@@ -1,0 +1,295 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Moola API",
+    "version": "1.0.0",
+    "description": "Backend for the Moola AI trading platform. Kronos multi-path forecasts, BUY/SELL/HOLD signals, Mixture-of-Agents consensus, walk-forward backtests, paper-trading bot, watchlist, and exchange/Discord settings. The Draftbit app consumes this API directly; every response is JSON and every error carries a `detail` string."
+  },
+  "servers": [{ "url": "http://localhost:3000/api", "description": "Local development" }],
+  "security": [{ "ApiKey": [] }, { "Bearer": [] }],
+  "tags": [
+    { "name": "system" }, { "name": "market" }, { "name": "forecast" }, { "name": "agents" },
+    { "name": "backtest" }, { "name": "bot" }, { "name": "watchlist" }, { "name": "settings" }
+  ],
+  "paths": {
+    "/health": {
+      "get": { "tags": ["system"], "summary": "Liveness and auth mode", "security": [],
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } } } }
+    },
+    "/openapi.json": {
+      "get": { "tags": ["system"], "summary": "This document with `servers` set to the answering host", "security": [],
+        "responses": { "200": { "description": "OpenAPI document" } } }
+    },
+    "/mobile/overview": {
+      "get": { "tags": ["system"], "summary": "Single-call payload for the mobile home screen",
+        "responses": { "200": { "description": "Overview", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MobileOverview" } } } } } }
+    },
+    "/models": {
+      "get": { "tags": ["system"], "summary": "Kronos model zoo and device",
+        "responses": { "200": { "description": "Models" } } }
+    },
+    "/assets": {
+      "get": { "tags": ["market"], "summary": "Featured instruments and supported intervals",
+        "responses": { "200": { "description": "Assets", "content": { "application/json": { "schema": {
+          "type": "object", "properties": {
+            "assets": { "type": "array", "items": { "$ref": "#/components/schemas/Asset" } },
+            "intervals": { "type": "array", "items": { "type": "string", "enum": ["15m", "1h", "4h", "1d"] } } } } } } } } }
+    },
+    "/search": {
+      "get": { "tags": ["market"], "summary": "Search tickers by symbol or name",
+        "parameters": [{ "name": "q", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Results", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "query": { "type": "string" },
+            "results": { "type": "array", "items": { "type": "object", "properties": {
+              "symbol": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string" }, "exchange": { "type": "string" } } } } } } } } } } }
+    },
+    "/movers": {
+      "get": { "tags": ["market"], "summary": "24h movers across featured instruments (cached ~2 min)",
+        "responses": { "200": { "description": "Movers", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "movers": { "type": "array", "items": { "$ref": "#/components/schemas/Mover" } }, "cached": { "type": "boolean" } } } } } } } }
+    },
+    "/candles": {
+      "get": { "tags": ["market"], "summary": "OHLCV history",
+        "parameters": [
+          { "name": "symbol", "in": "query", "schema": { "type": "string", "default": "BTC" } },
+          { "name": "interval", "in": "query", "schema": { "type": "string", "enum": ["15m", "1h", "4h", "1d"], "default": "1h" } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 300 } }
+        ],
+        "responses": { "200": { "description": "Candles", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "symbol": { "type": "string" }, "interval": { "type": "string" },
+            "candles": { "type": "array", "items": { "$ref": "#/components/schemas/Candle" } } } } } } },
+          "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/forecast": {
+      "post": { "tags": ["forecast"], "summary": "Run a Kronos forecast and derive a signal (~1-3 s)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ForecastRequest" } } } },
+        "responses": { "200": { "description": "Forecast", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ForecastResponse" } } } },
+          "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/forecasts": {
+      "get": { "tags": ["forecast"], "summary": "Recent forecast records (signal only)",
+        "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } }],
+        "responses": { "200": { "description": "Forecasts" } } }
+    },
+    "/scan": {
+      "post": { "tags": ["forecast"], "summary": "Batch forecast up to 12 symbols, ranked by confidence × |move|",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["symbols"], "properties": {
+            "symbols": { "type": "array", "maxItems": 12, "items": { "type": "string" } },
+            "interval": { "type": "string", "default": "1h" }, "lookback": { "type": "integer", "default": 150 },
+            "pred_len": { "type": "integer", "default": 24 }, "sample_count": { "type": "integer", "default": 8 },
+            "threshold_pct": { "type": "number" } } } } } },
+        "responses": { "200": { "description": "Scan", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "count": { "type": "integer" }, "interval": { "type": "string" }, "lookback": { "type": "integer" },
+            "results": { "type": "array", "items": { "$ref": "#/components/schemas/ScanRow" } } } } } } },
+          "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/digest/latest": {
+      "get": { "tags": ["forecast"], "summary": "Latest daily digest (null until one is run)",
+        "responses": { "200": { "description": "Digest" } } }
+    },
+    "/digest/run": {
+      "post": { "tags": ["forecast"], "summary": "Generate a digest now over the watchlist (up to 8 symbols)",
+        "responses": { "200": { "description": "Digest" }, "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/agents/analyze": {
+      "post": { "tags": ["agents"], "summary": "Forecast + Mixture-of-Agents consensus",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ForecastRequest" } } } },
+        "responses": { "200": { "description": "Consensus", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AgentsResponse" } } } },
+          "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/backtest": {
+      "post": { "tags": ["backtest"], "summary": "Start an async walk-forward backtest; poll GET /backtest/{jobId}",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "allOf": [{ "$ref": "#/components/schemas/ForecastRequest" }, { "type": "object", "properties": { "eval_points": { "type": "integer", "default": 6 } } }] } } } },
+        "responses": { "200": { "description": "Job created", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "job_id": { "type": "string" }, "status": { "type": "string" }, "total": { "type": "integer" } } } } } } } }
+    },
+    "/backtest/history": {
+      "get": { "tags": ["backtest"], "summary": "Completed backtests",
+        "parameters": [{ "name": "symbol", "in": "query", "schema": { "type": "string" } }, { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 25 } }],
+        "responses": { "200": { "description": "History" } } }
+    },
+    "/backtest/{jobId}": {
+      "get": { "tags": ["backtest"], "summary": "Backtest job status and result",
+        "parameters": [{ "name": "jobId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Job", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BacktestJob" } } } },
+          "404": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/bot": {
+      "get": { "tags": ["bot"], "summary": "Bot account, live price, equity, total value",
+        "responses": { "200": { "description": "Bot", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "account": { "$ref": "#/components/schemas/BotAccount" }, "price": { "type": ["number", "null"] },
+            "equity": { "type": "number" }, "total_value": { "type": "number" } } } } } } } }
+    },
+    "/bot/start": { "post": { "tags": ["bot"], "summary": "Start the bot (kicks one evaluation asynchronously)", "responses": { "200": { "description": "Status" } } } },
+    "/bot/stop": { "post": { "tags": ["bot"], "summary": "Stop the bot", "responses": { "200": { "description": "Status" } } } },
+    "/bot/step": { "post": { "tags": ["bot"], "summary": "Run one evaluation synchronously and return the decision", "responses": { "200": { "description": "Step result" }, "400": { "$ref": "#/components/responses/Error" } } } },
+    "/bot/reset": {
+      "post": { "tags": ["bot"], "summary": "Reset bankroll",
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "initial": { "type": "number", "default": 100 } } } } } },
+        "responses": { "200": { "description": "Reset" } } }
+    },
+    "/bot/trades": {
+      "get": { "tags": ["bot"], "summary": "Evaluation log (newest first)",
+        "parameters": [{ "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50 } }],
+        "responses": { "200": { "description": "Trades", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "trades": { "type": "array", "items": { "$ref": "#/components/schemas/BotTrade" } } } } } } } } }
+    },
+    "/bot/mode": {
+      "post": { "tags": ["bot"], "summary": "Switch paper/live (live requires a saved exchange connection)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["mode"], "properties": {
+          "mode": { "type": "string", "enum": ["paper", "live"] }, "exchange": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Mode" }, "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/bot/killswitch": {
+      "post": { "tags": ["bot"], "summary": "Configure drawdown kill switch",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": {
+          "enabled": { "type": "boolean" }, "pct": { "type": "number", "minimum": 1, "maximum": 90 } } } } } },
+        "responses": { "200": { "description": "Kill switch" } } }
+    },
+    "/watchlist": {
+      "get": { "tags": ["watchlist"], "summary": "List watchlist",
+        "responses": { "200": { "description": "Watchlist", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "watchlist": { "type": "array", "items": { "$ref": "#/components/schemas/WatchItem" } } } } } } } } },
+      "post": { "tags": ["watchlist"], "summary": "Add a symbol",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["symbol"], "properties": {
+          "symbol": { "type": "string" }, "name": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "Added or exists" }, "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/watchlist/{symbol}": {
+      "delete": { "tags": ["watchlist"], "summary": "Remove a symbol",
+        "parameters": [{ "name": "symbol", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Removed" } } }
+    },
+    "/exchanges": { "get": { "tags": ["settings"], "summary": "Supported exchanges with setup guides", "responses": { "200": { "description": "Exchanges" } } } },
+    "/connections": {
+      "get": { "tags": ["settings"], "summary": "Saved exchange connections (credentials masked)", "responses": { "200": { "description": "Connections" } } },
+      "post": { "tags": ["settings"], "summary": "Save exchange credentials",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["exchange", "credentials"], "properties": {
+          "exchange": { "type": "string", "enum": ["alpaca", "coinbase", "kraken", "binanceus"] },
+          "credentials": { "type": "object", "additionalProperties": { "type": "string" } } } } } } },
+        "responses": { "200": { "description": "Saved" }, "400": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/connections/{exchange}": {
+      "delete": { "tags": ["settings"], "summary": "Remove a connection (reverts bot to paper if it was in use)",
+        "parameters": [{ "name": "exchange", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Removed" } } }
+    },
+    "/connections/{exchange}/test": {
+      "post": { "tags": ["settings"], "summary": "Test a saved connection",
+        "parameters": [{ "name": "exchange", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Result" }, "404": { "$ref": "#/components/responses/Error" } } }
+    },
+    "/discord": {
+      "get": { "tags": ["settings"], "summary": "Discord alert settings (webhook masked)", "responses": { "200": { "description": "Settings" } } },
+      "post": { "tags": ["settings"], "summary": "Save Discord settings",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": {
+          "webhook_url": { "type": "string" }, "enabled": { "type": "boolean" },
+          "events": { "type": "object", "properties": { "signals": { "type": "boolean" }, "digest": { "type": "boolean" } } },
+          "min_confidence": { "type": "integer" } } } } } },
+        "responses": { "200": { "description": "Saved" }, "400": { "$ref": "#/components/responses/Error" } } },
+      "delete": { "tags": ["settings"], "summary": "Clear Discord settings", "responses": { "200": { "description": "Removed" } } }
+    },
+    "/discord/test": { "post": { "tags": ["settings"], "summary": "Send a test alert", "responses": { "200": { "description": "Sent" }, "400": { "$ref": "#/components/responses/Error" } } } }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApiKey": { "type": "apiKey", "in": "header", "name": "x-api-key" },
+      "Bearer": { "type": "http", "scheme": "bearer" }
+    },
+    "responses": {
+      "Error": { "description": "Error", "content": { "application/json": { "schema": { "type": "object", "properties": { "detail": { "type": "string" } } } } } }
+    },
+    "schemas": {
+      "Health": { "type": "object", "properties": {
+        "ok": { "type": "boolean" }, "service": { "type": "string" }, "uptime_s": { "type": "integer" },
+        "auth_required": { "type": "boolean" }, "llm_consensus": { "type": "string" }, "time": { "type": "string" } } },
+      "Asset": { "type": "object", "properties": {
+        "symbol": { "type": "string" }, "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["crypto", "stock", "index"] }, "pair": { "type": "string" },
+        "group": { "type": "string", "enum": ["crypto", "index", "dow", "stock"] } } },
+      "Mover": { "type": "object", "properties": {
+        "symbol": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string" },
+        "price": { "type": "number" }, "change_24h": { "type": "number" } } },
+      "Candle": { "type": "object", "properties": {
+        "timestamp": { "type": "string" }, "open": { "type": "number" }, "high": { "type": "number" },
+        "low": { "type": "number" }, "close": { "type": "number" }, "volume": { "type": "number" } } },
+      "ForecastRequest": { "type": "object", "required": ["symbol"], "properties": {
+        "symbol": { "type": "string" }, "interval": { "type": "string", "enum": ["15m", "1h", "4h", "1d"], "default": "1h" },
+        "lookback": { "type": "integer", "default": 200 }, "pred_len": { "type": "integer", "default": 24 },
+        "T": { "type": "number", "default": 1.0 }, "top_p": { "type": "number", "default": 0.9 },
+        "sample_count": { "type": "integer", "default": 10 }, "threshold_pct": { "type": "number", "default": 1.0 },
+        "model": { "type": "string", "enum": ["mini", "small", "base"] } } },
+      "Signal": { "type": "object", "properties": {
+        "action": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] }, "confidence": { "type": "number" },
+        "expected_change_pct": { "type": "number" }, "current_price": { "type": "number" }, "target_price": { "type": "number" },
+        "horizon_low": { "type": "number" }, "horizon_high": { "type": "number" }, "trend_slope": { "type": "number" },
+        "coarse_trend": { "type": "array", "items": { "type": "number" } },
+        "path_up_pct": { "type": "number" }, "path_down_pct": { "type": "number" } } },
+      "Forecast": { "type": "object", "properties": {
+        "timestamps": { "type": "array", "items": { "type": "string" } },
+        "median": { "type": "object", "properties": {
+          "open": { "type": "array", "items": { "type": "number" } }, "high": { "type": "array", "items": { "type": "number" } },
+          "low": { "type": "array", "items": { "type": "number" } }, "close": { "type": "array", "items": { "type": "number" } },
+          "volume": { "type": "array", "items": { "type": "number" } } } },
+        "close_p10": { "type": "array", "items": { "type": "number" } },
+        "close_p90": { "type": "array", "items": { "type": "number" } },
+        "close_paths": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } } } },
+      "ForecastResponse": { "type": "object", "properties": {
+        "id": { "type": "string" }, "symbol": { "type": "string" }, "interval": { "type": "string" },
+        "history": { "type": "array", "items": { "$ref": "#/components/schemas/Candle" } },
+        "forecast": { "$ref": "#/components/schemas/Forecast" }, "signal": { "$ref": "#/components/schemas/Signal" },
+        "created_at": { "type": "string" } } },
+      "ScanRow": { "type": "object", "properties": {
+        "symbol": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string" }, "signal": { "$ref": "#/components/schemas/Signal" } } },
+      "AgentDecision": { "type": "object", "properties": {
+        "name": { "type": "string" }, "model": { "type": "string" }, "stance": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "confidence": { "type": "number" }, "rationale": { "type": "string" } } },
+      "Consensus": { "type": "object", "properties": {
+        "action": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] }, "confidence": { "type": "number" }, "rationale": { "type": "string" } } },
+      "AgentsResponse": { "type": "object", "properties": {
+        "symbol": { "type": "string" }, "signal": { "$ref": "#/components/schemas/Signal" },
+        "agents": { "type": "array", "items": { "$ref": "#/components/schemas/AgentDecision" } },
+        "consensus": { "$ref": "#/components/schemas/Consensus" } } },
+      "BacktestJob": { "type": "object", "properties": {
+        "job_id": { "type": "string" }, "status": { "type": "string", "enum": ["pending", "running", "done", "error"] },
+        "progress": { "type": "integer" }, "total": { "type": "integer" }, "symbol": { "type": "string" }, "interval": { "type": "string" },
+        "error": { "type": ["string", "null"] },
+        "result": { "type": ["object", "null"], "properties": {
+          "strategy_return_pct": { "type": "number" }, "buy_hold_return_pct": { "type": "number" },
+          "directional_accuracy_pct": { "type": "number" }, "num_trades": { "type": "integer" },
+          "trades": { "type": "array", "items": { "type": "object" } } } } } },
+      "BotAccount": { "type": "object", "properties": {
+        "id": { "type": "string" }, "initial": { "type": "number" }, "cash": { "type": "number" }, "vault": { "type": "number" },
+        "position": { "type": ["object", "null"], "properties": { "qty": { "type": "number" }, "entry": { "type": "number" } } },
+        "next_threshold": { "type": "number" }, "target": { "type": "number" },
+        "status": { "type": "string", "enum": ["stopped", "running", "kill_switch", "target_reached"] },
+        "symbol": { "type": "string" }, "interval": { "type": "string" },
+        "trading_mode": { "type": "string", "enum": ["paper", "live"] }, "exchange": { "type": ["string", "null"] },
+        "kill_switch_enabled": { "type": "boolean" }, "kill_switch_pct": { "type": "number" }, "peak_value": { "type": "number" },
+        "last_consensus": { "type": ["object", "null"] }, "last_agents": { "type": ["array", "null"] },
+        "last_eval_at": { "type": ["string", "null"] }, "created_at": { "type": "string" }, "updated_at": { "type": "string" } } },
+      "BotTrade": { "type": "object", "properties": {
+        "id": { "type": "string" }, "symbol": { "type": "string" }, "action": { "type": "string" }, "confidence": { "type": "number" },
+        "rationale": { "type": "string" }, "price": { "type": "number" }, "cash_after": { "type": "number" }, "vault_after": { "type": "number" },
+        "equity_after": { "type": "number" }, "traded": { "type": "boolean" },
+        "trade": { "type": ["object", "null"], "properties": { "side": { "type": "string" }, "qty": { "type": "number" }, "price": { "type": "number" }, "pnl": { "type": "number" } } },
+        "created_at": { "type": "string" } } },
+      "WatchItem": { "type": "object", "properties": {
+        "id": { "type": "string" }, "symbol": { "type": "string" }, "name": { "type": "string" }, "type": { "type": "string" }, "added_at": { "type": "string" } } },
+      "MobileOverview": { "type": "object", "properties": {
+        "generated_at": { "type": "string" },
+        "bot": { "type": "object", "properties": {
+          "status": { "type": "string" }, "symbol": { "type": "string" }, "interval": { "type": "string" },
+          "trading_mode": { "type": "string" }, "exchange": { "type": ["string", "null"] }, "price": { "type": ["number", "null"] },
+          "cash": { "type": "number" }, "vault": { "type": "number" }, "equity": { "type": "number" }, "total_value": { "type": "number" },
+          "target": { "type": "number" }, "progress_pct": { "type": "number" }, "last_consensus": { "type": ["object", "null"] },
+          "last_eval_at": { "type": ["string", "null"] }, "kill_switch_enabled": { "type": "boolean" }, "kill_switch_pct": { "type": "number" } } },
+        "watchlist": { "type": "array", "items": { "$ref": "#/components/schemas/WatchItem" } },
+        "movers": { "type": "array", "items": { "$ref": "#/components/schemas/Mover" } },
+        "digest": { "type": ["object", "null"] },
+        "recent_forecasts": { "type": "array", "items": { "type": "object" } } } }
+    }
+  }
+}

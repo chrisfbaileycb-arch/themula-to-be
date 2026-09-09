@@ -1,6 +1,8 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import path from 'path';
+import fs from 'fs';
 import crypto from 'crypto';
 import axios from 'axios';
 import { createServer as createViteServer } from 'vite';
@@ -11,12 +13,55 @@ import { runAgentConsensus } from './server/agentConsensus';
 import { store, resetBotAccount, maskSecret, EXCHANGES_CONFIG, BotTrade } from './server/stateStore';
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const STARTED_AT = Date.now();
 
-app.use(cors());
-app.use(express.json());
+// ---------- Cross-origin policy ----------
+// Draftbit's web preview runs on *.draftbit.com and native builds send no Origin
+// header at all, so the default stays permissive. Set CORS_ORIGINS to a
+// comma-separated allowlist once you know the exact web origins you serve.
+const corsOrigins = (process.env.CORS_ORIGINS || '*')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+app.use(
+  cors({
+    origin: corsOrigins.includes('*') ? true : corsOrigins,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Api-Key'],
+  }),
+);
+app.use(express.json({ limit: '1mb' }));
 
 const apiRouter = express.Router();
+
+// ---------- API key gate (opt-in) ----------
+// When MOOLA_API_KEY is set, every /api route except the public ones below
+// requires the key via `x-api-key: <key>` or `Authorization: Bearer <key>`.
+// This is what the Draftbit service header carries. Leave it unset for a
+// fully open dashboard during local development.
+const API_KEY = process.env.MOOLA_API_KEY || '';
+const PUBLIC_API_PATHS = new Set(['/', '/health', '/openapi.json']);
+
+function presentedKey(req: express.Request): string {
+  const direct = req.get('x-api-key');
+  if (direct) return direct.trim();
+  const auth = req.get('authorization') || '';
+  return auth.replace(/^Bearer\s+/i, '').trim();
+}
+
+function keyMatches(candidate: string): boolean {
+  if (!candidate) return false;
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(API_KEY);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+apiRouter.use((req, res, next) => {
+  if (!API_KEY || PUBLIC_API_PATHS.has(req.path)) return next();
+  if (keyMatches(presentedKey(req))) return next();
+  res.status(401).json({ detail: 'Unauthorized: supply the API key via x-api-key or Authorization: Bearer' });
+});
 
 // ---------- Discord Notification Helper ----------
 async function sendDiscordNotification(content?: string, embeds?: any[]) {
@@ -58,7 +103,90 @@ function digestEmbed(digest: any) {
 
 // ---------- API Routes ----------
 apiRouter.get('/', (req, res) => {
-  res.json({ message: 'Kronos Signal Engine', device: 'cpu' });
+  res.json({ message: 'Moola API · Kronos Signal Engine', device: 'cpu' });
+});
+
+apiRouter.get('/health', (req, res) => {
+  res.json({
+    ok: true,
+    service: 'moola-api',
+    uptime_s: Math.round((Date.now() - STARTED_AT) / 1000),
+    auth_required: Boolean(API_KEY),
+    llm_consensus: Boolean(process.env.GEMINI_API_KEY) ? 'gemini' : 'quantitative-fallback',
+    time: new Date().toISOString(),
+  });
+});
+
+// Serves the OpenAPI document with `servers` rewritten to the host that answered,
+// so a Draftbit developer can paste exactly the base URL they are hitting.
+apiRouter.get('/openapi.json', (req, res) => {
+  const specPath = path.join(process.cwd(), 'draftbit', 'openapi.json');
+  try {
+    const spec = JSON.parse(fs.readFileSync(specPath, 'utf8'));
+    const base = `${req.protocol}://${req.get('host')}/api`;
+    spec.servers = [{ url: base, description: 'This deployment' }];
+    res.json(spec);
+  } catch (err: any) {
+    res.status(500).json({ detail: `OpenAPI document unavailable: ${err?.message}` });
+  }
+});
+
+// One round-trip for the mobile home screen: bot state, watchlist, movers, latest digest.
+// Draftbit's Fetch component binds cleanly to this single object.
+apiRouter.get('/mobile/overview', async (req, res) => {
+  const acc = store.botAccount;
+  let price: number | null = null;
+  try {
+    const candles = await getCandles(acc.symbol, 2, acc.interval);
+    price = candles[candles.length - 1]?.close ?? null;
+  } catch {
+    price = null;
+  }
+  const pos = acc.position;
+  const equity = Number((acc.cash + (pos && price ? pos.qty * price : 0)).toFixed(2));
+  const totalValue = Number((equity + acc.vault).toFixed(2));
+
+  let movers: any[] = [];
+  try {
+    movers = (await getMovers()).slice(0, 8);
+  } catch {
+    movers = [];
+  }
+
+  const digest = store.digests[0] || null;
+  res.json({
+    generated_at: new Date().toISOString(),
+    bot: {
+      status: acc.status,
+      symbol: acc.symbol,
+      interval: acc.interval,
+      trading_mode: acc.trading_mode,
+      exchange: acc.exchange,
+      price,
+      cash: acc.cash,
+      vault: acc.vault,
+      equity,
+      total_value: totalValue,
+      target: acc.target,
+      progress_pct: Number(Math.min(100, (totalValue / acc.target) * 100).toFixed(1)),
+      last_consensus: acc.last_consensus,
+      last_eval_at: acc.last_eval_at,
+      kill_switch_enabled: acc.kill_switch_enabled,
+      kill_switch_pct: acc.kill_switch_pct,
+    },
+    watchlist: store.watchlist,
+    movers,
+    digest: digest
+      ? {
+          date: digest.date,
+          universe: digest.universe,
+          buy_count: digest.results.filter((r: any) => r.signal.action === 'BUY').length,
+          sell_count: digest.results.filter((r: any) => r.signal.action === 'SELL').length,
+          top: digest.results.slice(0, 5),
+        }
+      : null,
+    recent_forecasts: store.forecasts.slice(0, 5),
+  });
 });
 
 apiRouter.get('/models', (req, res) => {
@@ -757,6 +885,18 @@ apiRouter.delete('/watchlist/:symbol', (req, res) => {
 
 app.use('/api', apiRouter);
 
+// JSON 404 for unknown API routes (never fall through to the SPA index.html).
+app.use('/api', (req, res) => {
+  res.status(404).json({ detail: `No route for ${req.method} /api${req.path}` });
+});
+
+// JSON error handler so a thrown error never leaks an HTML stack trace to the mobile client.
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error('Unhandled API error:', err);
+  if (res.headersSent) return;
+  res.status(err?.status || 500).json({ detail: err?.message || 'Internal server error' });
+});
+
 // ---------- Start Server with Vite / Static Support ----------
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
@@ -774,7 +914,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Moola Signal Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Moola API running on http://0.0.0.0:${PORT} (auth ${API_KEY ? 'required' : 'open'})`);
   });
 }
 
