@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { GoogleGenAI } from '@google/genai';
 
 export interface AgentDecision {
@@ -29,6 +30,8 @@ export interface SignalContext {
   confidence: number;
 }
 
+export const DEFAULT_OPENAI_MODEL = process.env.OPENAI_MODEL || 'gpt-6-luna';
+
 let geminiClient: GoogleGenAI | null = null;
 function getGemini(): GoogleGenAI | null {
   if (!geminiClient && process.env.GEMINI_API_KEY) {
@@ -41,39 +44,94 @@ function getGemini(): GoogleGenAI | null {
   return geminiClient;
 }
 
-export async function runAgentConsensus(ctx: SignalContext): Promise<ConsensusResult> {
-  const gemini = getGemini();
-
-  if (gemini) {
-    try {
-      const prompt = `You are the Orchestrator and a panel of trading analysts reviewing a Kronos AI price forecast:
+function buildAnalystPrompt(ctx: SignalContext, modelLabel: string): string {
+  return `You are the Orchestrator and a panel of three research analysts reviewing a Kronos time-series price projection:
 Asset: ${ctx.symbol} (${ctx.interval})
 Current price: $${ctx.current_price}
 Expected move: ${ctx.expected_change_pct}% over next ${ctx.pred_len} bars (Target: $${ctx.target_price}, Downside P10: $${ctx.horizon_low}, Upside P90: $${ctx.horizon_high}, Model Confidence: ${ctx.confidence}%)
 
-Generate independent stances for:
-1. Momentum Analyst (trend-following, favors directional moves)
-2. Risk Manager (defensive, looks at downside band & uncertainty)
-3. Contrarian Macro (looks for mean reversion and overextensions)
-And finally synthesize the Orchestrator Consensus.
+Generate independent research stances for:
+1. Momentum Analyst (trend-following, evaluates directional velocity)
+2. Risk Manager (defensive, evaluates downside P10 band & uncertainty envelope)
+3. Contrarian Macro (evaluates mean-reversion and potential overextension)
+And finally synthesize the Orchestrator Research Consensus.
 
-Respond strictly in JSON matching this exact structure:
+Respond strictly in valid JSON matching this exact structure:
 {
   "agents": [
-    {"name": "Momentum Analyst", "model": "gemini-2.5-flash", "stance": "BUY|SELL|HOLD", "confidence": 0-100, "rationale": "short 1-sentence explanation"},
-    {"name": "Risk Manager", "model": "gemini-2.5-flash", "stance": "BUY|SELL|HOLD", "confidence": 0-100, "rationale": "short 1-sentence explanation"},
-    {"name": "Contrarian Macro", "model": "gemini-2.5-flash", "stance": "BUY|SELL|HOLD", "confidence": 0-100, "rationale": "short 1-sentence explanation"}
+    {"name": "Momentum Analyst", "model": "${modelLabel}", "stance": "BUY|SELL|HOLD", "confidence": 0, "rationale": "short 1-sentence research note"},
+    {"name": "Risk Manager", "model": "${modelLabel}", "stance": "BUY|SELL|HOLD", "confidence": 0, "rationale": "short 1-sentence research note"},
+    {"name": "Contrarian Macro", "model": "${modelLabel}", "stance": "BUY|SELL|HOLD", "confidence": 0, "rationale": "short 1-sentence research note"}
   ],
   "consensus": {
     "action": "BUY|SELL|HOLD",
-    "confidence": 0-100,
-    "rationale": "synthesis of the final decision"
+    "confidence": 0,
+    "rationale": "concise synthesis of the research output"
   }
 }`;
+}
 
+async function callOpenAiConsensus(ctx: SignalContext): Promise<ConsensusResult | null> {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+
+  const model = process.env.OPENAI_MODEL || 'gpt-6-luna';
+  try {
+    const res = await axios.post(
+      'https://api.openai.com/v1/chat/completions',
+      {
+        model,
+        reasoning_effort: 'none',
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are a disciplined quantitative research panel producing structured JSON research outputs for self-directed review.',
+          },
+          {
+            role: 'user',
+            content: buildAnalystPrompt(ctx, model),
+          },
+        ],
+      },
+      {
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        timeout: 15000,
+      },
+    );
+
+    const content = res.data?.choices?.[0]?.message?.content;
+    if (!content) return null;
+    const parsed = JSON.parse(content);
+    if (Array.isArray(parsed.agents) && parsed.consensus) {
+      return parsed;
+    }
+  } catch (err) {
+    console.warn(`OpenAI (${model}) consensus fallback:`, err instanceof Error ? err.message : err);
+  }
+  return null;
+}
+
+export async function runAgentConsensus(ctx: SignalContext): Promise<ConsensusResult> {
+  const activeModel = process.env.OPENAI_MODEL || 'gpt-6-luna';
+
+  // 1. Primary lightweight LLM: OpenAI gpt-6-luna with reasoning_effort: "none"
+  const openAiResult = await callOpenAiConsensus(ctx);
+  if (openAiResult) {
+    return openAiResult;
+  }
+
+  // 2. Optional secondary fallback: Gemini if configured
+  const gemini = getGemini();
+  if (gemini) {
+    try {
       const res = await gemini.models.generateContent({
         model: 'gemini-2.5-flash',
-        contents: prompt,
+        contents: buildAnalystPrompt(ctx, 'gemini-2.5-flash'),
         config: { responseMimeType: 'application/json' },
       });
 
@@ -86,29 +144,29 @@ Respond strictly in JSON matching this exact structure:
     }
   }
 
-  // High-fidelity quantitative multi-perspective agent simulation
+  // 3. Deterministic quantitative multi-perspective research fallback
   const expectedMove = ctx.expected_change_pct;
   const downsideBand = ((ctx.horizon_low - ctx.current_price) / ctx.current_price) * 100;
   const upsideBand = ((ctx.horizon_high - ctx.current_price) / ctx.current_price) * 100;
   const modelConf = ctx.confidence;
 
-  // 1. Momentum Analyst
+  // Momentum Analyst
   let momStance: 'BUY' | 'SELL' | 'HOLD' = 'HOLD';
   let momConf = Math.min(95, Math.max(30, Math.round(modelConf + 5)));
   let momRationale = '';
   if (expectedMove > 1.2 && modelConf >= 55) {
     momStance = 'BUY';
-    momRationale = `Strong bullish velocity (+${expectedMove}%) with high path consensus. Favor riding upside momentum to $${ctx.target_price}.`;
+    momRationale = `Strong bullish velocity (+${expectedMove}%) with high path agreement toward $${ctx.target_price}.`;
   } else if (expectedMove < -1.2 && modelConf >= 55) {
     momStance = 'SELL';
-    momRationale = `Sustained downward slope (-${Math.abs(expectedMove)}%). Momentum favors short bias or capital preservation.`;
+    momRationale = `Sustained downward slope (-${Math.abs(expectedMove)}%). Momentum favors defensive reduction or short bias.`;
   } else {
     momStance = 'HOLD';
     momConf = 45;
-    momRationale = `Indecisive trajectory (+${expectedMove}%). Lacks strong conviction to justify momentum entry.`;
+    momRationale = `Indecisive trajectory (${expectedMove >= 0 ? '+' : ''}${expectedMove}%). Insufficient conviction for momentum entry.`;
   }
 
-  // 2. Risk Manager
+  // Risk Manager
   let riskStance: 'BUY' | 'SELL' | 'HOLD' = 'HOLD';
   let riskConf = 65;
   let riskRationale = '';
@@ -116,41 +174,41 @@ Respond strictly in JSON matching this exact structure:
   if (Math.abs(downsideBand) > 6.0) {
     riskStance = 'HOLD';
     riskConf = 75;
-    riskRationale = `Wide uncertainty envelope (downside tail ${downsideBand.toFixed(1)}%). Risk limits exceed tolerance; recommend standing aside.`;
+    riskRationale = `Wide uncertainty envelope (downside tail ${downsideBand.toFixed(1)}%). Risk tolerance suggests standing aside.`;
   } else if (momStance === 'BUY' && riskReward > 1.6 && modelConf >= 60) {
     riskStance = 'BUY';
     riskConf = Math.min(85, Math.round(modelConf - 5));
-    riskRationale = `Asymmetric payoff with bounded tail risk (${downsideBand.toFixed(1)}% vs +${upsideBand.toFixed(1)}%). Size positions cautiously.`;
+    riskRationale = `Asymmetric payoff with bounded P10 tail (${downsideBand.toFixed(1)}% vs +${upsideBand.toFixed(1)}%). Size carefully.`;
   } else if (expectedMove < -2.0) {
     riskStance = 'SELL';
     riskConf = 70;
-    riskRationale = `Elevated downside vulnerability. Reducing exposure recommended to protect bankroll.`;
+    riskRationale = `Elevated downside vulnerability. Trimming exposure may help manage drawdown risk.`;
   } else {
     riskStance = 'HOLD';
     riskConf = 60;
     riskRationale = `Balanced risk-reward profile (${riskReward.toFixed(2)}x). Neutral defensive stance.`;
   }
 
-  // 3. Contrarian Macro
+  // Contrarian Macro
   let macroStance: 'BUY' | 'SELL' | 'HOLD' = 'HOLD';
   let macroConf = 55;
   let macroRationale = '';
   if (expectedMove > 4.5) {
     macroStance = 'HOLD';
     macroConf = 60;
-    macroRationale = `Move feels overextended (+${expectedMove}%). Anticipating mean-reversion pullbacks before sustained continuation.`;
+    macroRationale = `Projected move appears stretched (+${expectedMove}%). Watch for mean-reversion pullback before chasing.`;
   } else if (expectedMove < -4.5) {
     macroStance = 'BUY';
     macroConf = 58;
-    macroRationale = `Oversold conditions detected on extreme downside forecast. Potential contrarian bounce candidate.`;
+    macroRationale = `Oversold reading on deep downside forecast. Potential contrarian mean-reversion candidate.`;
   } else if (momStance === 'BUY') {
     macroStance = 'BUY';
     macroConf = 62;
-    macroRationale = `Macro trend alignment matches sector baseline. Moderate bullish alignment.`;
+    macroRationale = `Macro baseline aligns with directional trend. Moderate bullish posture.`;
   } else {
     macroStance = 'HOLD';
     macroConf = 50;
-    macroRationale = `Macro signals neutral in the current liquidity regime.`;
+    macroRationale = `Macro signals remain neutral in the current liquidity regime.`;
   }
 
   // Consensus Aggregation
@@ -165,22 +223,22 @@ Respond strictly in JSON matching this exact structure:
   if (buyVotes >= 2 && riskStance !== 'SELL') {
     consensusAction = 'BUY';
     consensusConf = Math.round((momConf + riskConf + macroConf) / 3);
-    consensusRationale = `Broad consensus achieved across momentum and macro analysts (+${expectedMove}% target). Risk envelope is acceptable.`;
+    consensusRationale = `Majority bullish research alignment (+${expectedMove}% projected target) with bounded downside range.`;
   } else if (sellVotes >= 2) {
     consensusAction = 'SELL';
     consensusConf = Math.round((momConf + riskConf + macroConf) / 3);
-    consensusRationale = `Majority agreement on downside risk. Defensive exit or short positioning indicated.`;
+    consensusRationale = `Majority agreement on downside risk. Defensive exit or reduced exposure indicated.`;
   } else {
     consensusAction = 'HOLD';
     consensusConf = 52;
-    consensusRationale = `Divergent agent stances between momentum and risk filters. Awaiting clearer structural confirmation.`;
+    consensusRationale = `Divergent analyst views between momentum and risk filters. Awaiting clearer structural confirmation.`;
   }
 
   return {
     agents: [
-      { name: 'Momentum Analyst', model: 'gpt-5.4-mini', stance: momStance, confidence: momConf, rationale: momRationale },
-      { name: 'Risk Manager', model: 'claude-haiku-4-5', stance: riskStance, confidence: riskConf, rationale: riskRationale },
-      { name: 'Contrarian Macro', model: 'gemini-2.5-flash', stance: macroStance, confidence: macroConf, rationale: macroRationale },
+      { name: 'Momentum Analyst', model: activeModel, stance: momStance, confidence: momConf, rationale: momRationale },
+      { name: 'Risk Manager', model: activeModel, stance: riskStance, confidence: riskConf, rationale: riskRationale },
+      { name: 'Contrarian Macro', model: activeModel, stance: macroStance, confidence: macroConf, rationale: macroRationale },
     ],
     consensus: {
       action: consensusAction,

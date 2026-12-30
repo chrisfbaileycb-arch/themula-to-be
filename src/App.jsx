@@ -7,6 +7,7 @@ import {
   LineChart,
   Play,
   Loader2,
+  CreditCard,
 } from "lucide-react";
 import {
   getAssets,
@@ -17,6 +18,8 @@ import {
   getWatchlist,
   addWatch,
   removeWatch,
+  getBilling,
+  getConnections,
 } from "@/lib/api";
 import { formatCurrency, formatPct } from "@/lib/format";
 import MoversStrip from "@/components/MoversStrip";
@@ -31,23 +34,38 @@ import ScanPanel from "@/components/ScanPanel";
 import DigestPanel from "@/components/DigestPanel";
 import BotPanel from "@/components/BotPanel";
 import ConnectPanel from "@/components/ConnectPanel";
+import BillingPanel from "@/components/BillingPanel";
+import UpgradeNudgeModal from "@/components/UpgradeNudgeModal";
+import {
+  hasAcceptedCompliance,
+  ComplianceGateModal,
+  ComplianceFooter,
+} from "@/components/ComplianceGate";
 
 const TABS = [
   { key: "chart", label: "Chart" },
+  { key: "drafts", label: "Drafts" },
   { key: "backtest", label: "Backtest" },
   { key: "scan", label: "Scan" },
   { key: "digest", label: "Digest" },
-  { key: "bot", label: "Bot" },
   { key: "connect", label: "Connect" },
+  { key: "plan", label: "Plan" },
 ];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState("chart");
+  const [complianceAccepted, setComplianceAccepted] = useState(() => hasAcceptedCompliance());
+
   const [assets, setAssets] = useState([]);
   const [intervals, setIntervals] = useState(["15m", "1h", "4h", "1d"]);
   const [models, setModels] = useState([]);
   const [movers, setMovers] = useState([]);
   const [watchlist, setWatchlist] = useState([]);
+  const [billing, setBilling] = useState(null);
+  const [connections, setConnections] = useState([]);
+  const [manualBrokerMode, setManualBrokerMode] = useState(false);
+
+  const [nudgeOpen, setNudgeOpen] = useState(false);
 
   const [selectedSymbol, setSelectedSymbol] = useState("BTC");
   const [interval, setIntervalValue] = useState("1h");
@@ -68,17 +86,20 @@ export default function App() {
   const [forecastData, setForecastData] = useState(null);
   const [forecastLoading, setForecastLoading] = useState(false);
 
-  // Bootstrap metadata: assets, models, watchlist, movers
+  // Bootstrap metadata: assets, models, watchlist, movers, billing, connections
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const [assetsRes, modelsRes, watchRes, moversRes] = await Promise.all([
-          getAssets(),
-          getModels(),
-          getWatchlist(),
-          getMovers(),
-        ]);
+        const [assetsRes, modelsRes, watchRes, moversRes, billRes, connRes] =
+          await Promise.all([
+            getAssets(),
+            getModels(),
+            getWatchlist(),
+            getMovers(),
+            getBilling(),
+            getConnections(),
+          ]);
         if (!mounted) return;
         setAssets(assetsRes.assets || []);
         if (assetsRes.intervals?.length) setIntervals(assetsRes.intervals);
@@ -88,6 +109,9 @@ export default function App() {
         }
         setWatchlist(watchRes.watchlist || []);
         setMovers(moversRes.movers || []);
+        setBilling(billRes);
+        setConnections(connRes.connections || []);
+        setManualBrokerMode(Boolean(connRes.manualBrokerMode));
       } catch {
         if (mounted) toast.error("Failed to initialize market metadata");
       }
@@ -233,19 +257,62 @@ export default function App() {
     <div className="min-h-screen bg-white text-slate-900 flex flex-col">
       <Toaster position="bottom-right" richColors />
 
+      {/* One-Time Plain-English Risk & Self-Directed Acknowledgment Gate */}
+      <ComplianceGateModal
+        open={!complianceAccepted}
+        onAccept={() => setComplianceAccepted(true)}
+      />
+
+      {/* Renewal-Aware Smart Upgrade Nudge Modal */}
+      <UpgradeNudgeModal
+        open={nudgeOpen}
+        billing={billing}
+        onClose={() => setNudgeOpen(false)}
+        onBillingUpdated={(b) => setBilling(b)}
+      />
+
       {/* Prominent Risk Disclaimer Banner */}
       <div
-        className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-1.5 text-xs flex items-center justify-center gap-2"
+        className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2"
         data-testid="disclaimer-banner"
       >
-        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-        <span className="font-medium">
-          Not financial advice · Mixed live performance · Research &amp; paper-trading signal terminal
-        </span>
+        <div className="flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+          <span className="font-medium">
+            Self-directed analytics only · Not financial advice · Mixed live performance · 100% user custody
+          </span>
+        </div>
+
+        {/* Metered AI API Credit Strip */}
+        {billing && (
+          <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums">
+            <button
+              type="button"
+              onClick={() => setActiveTab("plan")}
+              className={`hover:underline ${
+                billing.creditRemainingUsd <= 0
+                  ? "text-red-700 font-bold"
+                  : "text-amber-950 font-semibold"
+              }`}
+              data-testid="header-credit-meter"
+            >
+              {billing.plan === "pro" ? "Pro" : "Starter"} · ${billing.creditRemainingUsd.toFixed(2)} AI credit left ({billing.daysUntilRenewal}d)
+            </button>
+            <button
+              type="button"
+              onClick={() => setNudgeOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-950 text-white font-sans text-[11px] font-semibold rounded-sm hover:bg-slate-800 transition-colors"
+              data-testid="header-topup-btn"
+            >
+              <CreditCard className="w-3 h-3" />
+              <span>$10 Top-Up</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Top Navigation Bar (3-Zone Contract) */}
-      <header className="bg-white border-b border-gray-200 px-4 lg:px-6 h-14 flex items-center justify-between gap-8 sticky top-0 z-30">
+      <header className="bg-white border-b border-gray-200 px-4 lg:px-6 h-14 flex items-center justify-between gap-6 sticky top-0 z-30">
         <button
           type="button"
           onClick={() => setActiveTab("chart")}
@@ -450,7 +517,7 @@ export default function App() {
               />
             </section>
 
-            {/* Right Panel: Kronos Signal & Mixture-of-Agents Consensus */}
+            {/* Right Panel: Kronos Signal, 3-Agent Consensus & Staged Trade Draft */}
             <aside className="col-span-1 lg:col-span-3 border border-gray-200 bg-white flex flex-col">
               <SignalCard
                 symbol={selectedSymbol}
@@ -458,9 +525,26 @@ export default function App() {
                 forecastData={forecastData}
                 loading={forecastLoading}
               />
-              <AgentConsensusCard symbol={selectedSymbol} interval={interval} />
+              <AgentConsensusCard
+                symbol={selectedSymbol}
+                interval={interval}
+                billing={billing}
+                connections={connections}
+                manualBrokerMode={manualBrokerMode}
+                onBillingUpdated={(b) => setBilling(b)}
+                onCreditExhausted={() => setNudgeOpen(true)}
+              />
             </aside>
           </div>
+        )}
+
+        {activeTab === "drafts" && (
+          <BotPanel
+            connections={connections}
+            manualBrokerMode={manualBrokerMode}
+            onBillingUpdated={(b) => setBilling(b)}
+            onCreditExhausted={() => setNudgeOpen(true)}
+          />
         )}
 
         {activeTab === "backtest" && (
@@ -481,10 +565,24 @@ export default function App() {
           <DigestPanel onOpenChart={handleOpenChartFromPanel} />
         )}
 
-        {activeTab === "bot" && <BotPanel />}
+        {activeTab === "connect" && (
+          <ConnectPanel
+            onConnectionsChanged={(list) => setConnections(list)}
+            onManualBrokerChanged={(val) => setManualBrokerMode(val)}
+          />
+        )}
 
-        {activeTab === "connect" && <ConnectPanel />}
+        {activeTab === "plan" && (
+          <BillingPanel
+            billing={billing}
+            onBillingUpdated={(b) => setBilling(b)}
+            onOpenTopUpNudge={() => setNudgeOpen(true)}
+          />
+        )}
       </main>
+
+      {/* Persistent Non-Intrusive Plain-English Disclaimer Footer */}
+      <ComplianceFooter />
     </div>
   );
 }

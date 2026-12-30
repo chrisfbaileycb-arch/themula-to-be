@@ -1,30 +1,37 @@
 import React, { useState, useEffect } from "react";
-import { Play, Square, StepForward, RotateCcw, ShieldAlert, Loader2 } from "lucide-react";
+import { StepForward, RotateCcw, ShieldAlert, Loader2, FileCheck2 } from "lucide-react";
 import { toast } from "sonner";
 import {
   getBot,
   getBotTrades,
-  botStart,
-  botStop,
   botStep,
   botReset,
   setKillSwitch,
+  getDrafts,
 } from "@/lib/api";
 import { formatCurrency, formatDateTime, signalColorClass } from "@/lib/format";
+import StagedDraftCard from "@/components/StagedDraftCard";
 
-export default function BotPanel() {
+export default function BotPanel({
+  connections = [],
+  manualBrokerMode = false,
+  onBillingUpdated,
+  onCreditExhausted,
+}) {
   const [botState, setBotState] = useState(null);
   const [trades, setTrades] = useState([]);
+  const [drafts, setDrafts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
   const refresh = async () => {
     try {
-      const [b, t] = await Promise.all([getBot(), getBotTrades()]);
+      const [b, t, d] = await Promise.all([getBot(), getBotTrades(), getDrafts()]);
       setBotState(b);
       setTrades(t.trades || []);
+      setDrafts(d.drafts || []);
     } catch {
-      toast.error("Failed to load bot status");
+      toast.error("Failed to load staged drafts and paper simulator");
     } finally {
       setLoading(false);
     }
@@ -37,11 +44,20 @@ export default function BotPanel() {
   const runAction = async (fn, successMsg) => {
     setBusy(true);
     try {
-      await fn();
+      const res = await fn();
+      if (res?.billing && onBillingUpdated) onBillingUpdated(res.billing);
       await refresh();
       if (successMsg) toast.success(successMsg);
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Action failed");
+      if (err?.response?.status === 402 || err?.response?.data?.code === "CREDIT_EXHAUSTED") {
+        if (err?.response?.data?.billing && onBillingUpdated) {
+          onBillingUpdated(err.response.data.billing);
+        }
+        toast.error("AI API credit hard stop reached ($0.00 remaining)");
+        if (onCreditExhausted) onCreditExhausted();
+      } else {
+        toast.error(err?.response?.data?.detail || "Action failed");
+      }
     } finally {
       setBusy(false);
     }
@@ -50,7 +66,7 @@ export default function BotPanel() {
   if (loading || !botState) {
     return (
       <div className="border border-gray-200 bg-white p-10 text-center text-xs font-mono text-gray-500">
-        Loading autonomous bankroll bot…
+        Loading Staged Trade Drafts &amp; Paper Simulator…
       </div>
     );
   }
@@ -61,61 +77,77 @@ export default function BotPanel() {
 
   return (
     <div className="space-y-6" data-testid="bot-panel">
-      {/* Header & Controls */}
+      {/* Staged Trade Drafts Queue (Mode 1: Draft & Verify) */}
+      <div className="border border-gray-200 bg-white">
+        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <FileCheck2 className="w-4 h-4 text-slate-900" />
+            <div>
+              <h2 className="text-base font-semibold text-gray-950">
+                Staged Trade Drafts — User-Approved Execution Queue
+              </h2>
+              <p className="text-xs text-gray-500">
+                Generated from Kronos + 3-agent research outputs. Drafts never execute automatically without your explicit confirmation.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-mono text-gray-500">{drafts.length} drafts</span>
+        </div>
+
+        <div className="p-5">
+          {drafts.length === 0 ? (
+            <div className="py-6 text-center text-xs text-gray-500">
+              No staged trade drafts yet. Run 3-agent consensus on the Chart tab to generate a pre-filled Order Ticket JSON for your review.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {drafts.slice(0, 6).map((draft) => (
+                <StagedDraftCard
+                  key={draft.id}
+                  draft={draft}
+                  connections={connections}
+                  manualBrokerMode={manualBrokerMode}
+                  onUpdated={(updated) =>
+                    setDrafts((prev) => prev.map((d) => (d.id === updated.id ? updated : d)))
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Paper Strategy Simulator */}
       <div className="border border-gray-200 bg-white p-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-3">
-            <h2 className="text-lg font-semibold text-gray-900">
-              Autonomous Bankroll Bot · <span className="font-mono">{acc.symbol}</span>
+            <h2 className="text-base font-semibold text-gray-900">
+              Paper Research Simulator · <span className="font-mono">{acc.symbol}</span>
             </h2>
             <span className="text-xs font-mono uppercase tracking-wider text-gray-600">
-              {acc.trading_mode.toUpperCase()} · {acc.status.replace("_", " ").toUpperCase()}
+              PAPER ONLY · MANUAL STEP
             </span>
           </div>
           <p className="text-xs text-gray-500 mt-1">
-            Kronos forecast + Mixture-of-Agents consensus drive entries/exits. Vault rule sweeps $200 into reserve at every $500 cash milestone toward the {formatCurrency(acc.target)} target.
+            Simulate paper bankroll rules ($200 reserve sweep per $500 cash milestone + drawdown guard) step by step for research evaluation. No live funds are traded here.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {acc.status === "running" ? (
-            <button
-              type="button"
-              onClick={() => runAction(botStop, "Bot stopped")}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-red-300 bg-red-50 text-red-700 text-xs font-semibold rounded-sm hover:bg-red-100 transition-colors"
-              data-testid="bot-stop-btn"
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span>Stop</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => runAction(botStart, "Bot started")}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-sm hover:bg-slate-800 transition-colors"
-              data-testid="bot-start-btn"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>Start Bot</span>
-            </button>
-          )}
-
           <button
             type="button"
-            onClick={() => runAction(botStep, "Evaluation step completed")}
+            onClick={() => runAction(botStep, "Paper evaluation step completed")}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-gray-300 bg-white text-gray-800 text-xs font-semibold rounded-sm hover:bg-gray-100 transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-sm hover:bg-slate-800 transition-colors"
             data-testid="bot-step-btn"
           >
             {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <StepForward className="w-3.5 h-3.5" />}
-            <span>Evaluate Step</span>
+            <span>Run Paper Step ($0.50 credit)</span>
           </button>
 
           <button
             type="button"
-            onClick={() => runAction(() => botReset(100), "Paper account reset to $100")}
+            onClick={() => runAction(() => botReset(100), "Paper simulator reset to $100")}
             disabled={busy}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-gray-200 text-gray-600 text-xs font-medium rounded-sm hover:bg-gray-100 transition-colors"
             data-testid="bot-reset-btn"
@@ -126,11 +158,11 @@ export default function BotPanel() {
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* Paper KPI Strip */}
       <div className="border border-gray-200 bg-white">
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-gray-200 font-mono tabular-nums">
           <div className="p-5">
-            <div className="text-xs font-sans text-gray-500">Active Trading Equity</div>
+            <div className="text-xs font-sans text-gray-500">Paper Trading Equity</div>
             <div className="text-2xl font-bold text-gray-900 mt-1">
               {formatCurrency(botState.equity)}
             </div>
@@ -140,7 +172,7 @@ export default function BotPanel() {
           </div>
 
           <div className="p-5">
-            <div className="text-xs font-sans text-gray-500">Locked Reserve Vault</div>
+            <div className="text-xs font-sans text-gray-500">Paper Reserve Vault</div>
             <div className="text-2xl font-bold text-emerald-700 mt-1">
               {formatCurrency(acc.vault)}
             </div>
@@ -150,7 +182,7 @@ export default function BotPanel() {
           </div>
 
           <div className="p-5">
-            <div className="text-xs font-sans text-gray-500">Total Account Value</div>
+            <div className="text-xs font-sans text-gray-500">Simulated Total Value</div>
             <div className="text-2xl font-bold text-gray-900 mt-1">
               {formatCurrency(totalVal)}
             </div>
@@ -161,7 +193,7 @@ export default function BotPanel() {
 
           <div className="p-5">
             <div className="flex items-center justify-between text-xs font-sans text-gray-500">
-              <span>Drawdown Kill Switch</span>
+              <span>Drawdown Guard</span>
               <ShieldAlert className="w-3.5 h-3.5 text-gray-500" />
             </div>
             <div className="flex items-center gap-2 mt-2">
@@ -170,7 +202,7 @@ export default function BotPanel() {
                 onClick={() =>
                   runAction(
                     () => setKillSwitch(!acc.kill_switch_enabled, acc.kill_switch_pct),
-                    `Kill switch ${!acc.kill_switch_enabled ? "armed" : "disabled"}`,
+                    `Drawdown guard ${!acc.kill_switch_enabled ? "armed" : "off"}`,
                   )
                 }
                 className={`px-2.5 py-1 text-xs font-semibold rounded-sm border transition-colors ${
@@ -187,7 +219,7 @@ export default function BotPanel() {
                 onChange={(e) =>
                   runAction(
                     () => setKillSwitch(acc.kill_switch_enabled, Number(e.target.value)),
-                    `Kill switch drawdown set to ${e.target.value}%`,
+                    `Drawdown guard set to -${e.target.value}%`,
                   )
                 }
                 className="px-2 py-1 text-xs font-mono border border-gray-300 bg-white rounded-sm"
@@ -203,10 +235,9 @@ export default function BotPanel() {
           </div>
         </div>
 
-        {/* Target Progress Bar */}
         <div className="px-5 py-3.5 border-t border-gray-200 bg-gray-50/70">
           <div className="flex items-center justify-between text-xs font-mono tabular-nums mb-1.5">
-            <span className="text-gray-600">Progress to {formatCurrency(acc.target)} Target</span>
+            <span className="text-gray-600">Paper Milestone Benchmark ({formatCurrency(acc.target)})</span>
             <span className="font-semibold text-gray-900">{progressPct.toFixed(1)}%</span>
           </div>
           <div className="h-2 bg-gray-200 w-full overflow-hidden">
@@ -215,57 +246,18 @@ export default function BotPanel() {
         </div>
       </div>
 
-      {/* Latest Orchestrator Consensus */}
-      {acc.last_consensus && (
-        <div className="border border-gray-200 bg-white p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-gray-500">
-              Latest Bot Evaluation
-            </h3>
-            <span className="text-xs font-mono text-gray-400">
-              {formatDateTime(acc.last_eval_at)}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
-            <div className="p-4 bg-gray-50 border border-gray-200">
-              <div className="text-[11px] text-gray-500 uppercase tracking-wider">Orchestrator</div>
-              <div className={`font-mono text-xl font-bold mt-1 ${signalColorClass(acc.last_consensus.action)}`}>
-                {acc.last_consensus.action} ({acc.last_consensus.confidence}%)
-              </div>
-              <p className="text-xs text-gray-600 mt-2 leading-relaxed">
-                {acc.last_consensus.rationale}
-              </p>
-            </div>
-
-            {(acc.last_agents || []).map((a) => (
-              <div key={a.name} className="p-4 border border-gray-200 bg-white">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-gray-900">{a.name}</span>
-                  <span className={`font-mono text-xs font-bold ${signalColorClass(a.stance)}`}>
-                    {a.stance} {a.confidence}%
-                  </span>
-                </div>
-                <div className="text-[11px] font-mono text-gray-400 mt-0.5">{a.model}</div>
-                <p className="text-xs text-gray-600 mt-2 leading-relaxed">{a.rationale}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Trade Log */}
+      {/* Simulation Log */}
       <div className="border border-gray-200 bg-white">
         <div className="px-5 py-3.5 border-b border-gray-200 flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-gray-500">
-            Evaluation &amp; Trade Log
+            Paper Evaluation Log
           </h3>
           <span className="text-xs font-mono text-gray-400">{trades.length} entries</span>
         </div>
 
         {trades.length === 0 ? (
           <div className="p-6 text-xs text-gray-500">
-            No bot evaluations logged yet. Click &ldquo;Evaluate Step&rdquo; to run a live Kronos + MoA cycle.
+            No paper evaluation steps logged yet. Click &ldquo;Run Paper Step&rdquo; above to log a simulated research cycle.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -273,9 +265,9 @@ export default function BotPanel() {
               <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase tracking-wider text-[11px]">
                 <tr>
                   <th className="py-2.5 px-4 font-semibold">Timestamp</th>
-                  <th className="py-2.5 px-4 font-semibold">Decision</th>
+                  <th className="py-2.5 px-4 font-semibold">Research Output</th>
                   <th className="py-2.5 px-4 font-semibold text-right">Price</th>
-                  <th className="py-2.5 px-4 font-semibold text-right">Execution</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Paper Fill</th>
                   <th className="py-2.5 px-4 font-semibold text-right">Equity After</th>
                   <th className="py-2.5 px-4 font-semibold">Rationale</th>
                 </tr>

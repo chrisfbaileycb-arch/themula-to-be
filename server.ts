@@ -8,7 +8,19 @@ import { createServer as createViteServer } from 'vite';
 import { ASSETS, INTERVALS, getCandles, searchSymbols, getMovers, resolveAsset } from './server/marketData';
 import { listModels, executeForecast, runBacktest } from './server/kronosEngine';
 import { runAgentConsensus } from './server/agentConsensus';
-import { store, resetBotAccount, maskSecret, EXCHANGES_CONFIG, BotTrade } from './server/stateStore';
+import {
+  store,
+  PLANS,
+  PlanTier,
+  resetBotAccount,
+  maskSecret,
+  EXCHANGES_CONFIG,
+  FORBIDDEN_CREDENTIAL_KEYS,
+  calculateDaysUntilRenewal,
+  chargeAiUsage,
+  BotTrade,
+} from './server/stateStore';
+import { buildStagedOrderDraft } from './server/orderDrafts';
 
 const app = express();
 const PORT = 3000;
@@ -43,6 +55,30 @@ function signalEmbed(symbol: string, interval: string, signal: any) {
   };
 }
 
+function isValidDiscordWebhookUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    const allowedHosts = new Set(['discord.com', 'discordapp.com', 'ptb.discord.com', 'canary.discord.com']);
+    if (!allowedHosts.has(host)) return false;
+    return parsed.pathname.startsWith('/api/webhooks/');
+  } catch {
+    return false;
+  }
+}
+
+function getBillingSnapshot() {
+  const sub = store.subscription;
+  const daysUntilRenewal = calculateDaysUntilRenewal(sub.renewsAt);
+  return {
+    ...sub,
+    daysUntilRenewal,
+    recommendImmediateUpgrade: sub.plan === 'starter' && daysUntilRenewal >= 15,
+    plans: PLANS,
+  };
+}
+
 function digestEmbed(digest: any) {
   const lines = (digest.results || []).slice(0, 8).map((r: any, idx: number) => {
     const s = r.signal;
@@ -52,7 +88,7 @@ function digestEmbed(digest: any) {
     title: `Daily Signal Digest — ${digest.date}`,
     description: lines.join('\n') || 'No signals generated.',
     color: 0x2563eb,
-    footer: { text: 'MOOLA · The AI Trading Platform' },
+    footer: { text: 'MOOLA · Self-Directed Research Analytics' },
   };
 }
 
@@ -253,12 +289,24 @@ apiRouter.post('/digest/run', async (req, res) => {
   }
 });
 
-// ---------- Agents Consensus & Autonomous Bot ----------
+// ---------- Agents Consensus, Staged Drafts & Paper Simulator ----------
+const AGENT_ANALYSIS_COST_USD = 0.5;
+
 apiRouter.post('/agents/analyze', async (req, res) => {
+  const symbol = String(req.body.symbol || 'BTC').toUpperCase();
+  const charge = chargeAiUsage('3-Agent Consensus Research', symbol, AGENT_ANALYSIS_COST_USD);
+  if (!charge.ok) {
+    return res.status(402).json({
+      code: charge.code,
+      detail: charge.detail,
+      billing: getBillingSnapshot(),
+    });
+  }
+
   try {
-    const fc = await executeForecast(req.body);
+    const fc = await executeForecast({ ...req.body, symbol });
     const ctx = {
-      symbol: req.body.symbol,
+      symbol,
       interval: req.body.interval || '1h',
       pred_len: req.body.pred_len || 24,
       current_price: fc.signal.current_price,
@@ -269,7 +317,24 @@ apiRouter.post('/agents/analyze', async (req, res) => {
       confidence: fc.signal.confidence,
     };
     const moa = await runAgentConsensus(ctx);
-    res.json({ symbol: req.body.symbol, signal: fc.signal, ...moa });
+
+    // Mode 1 (Draft & Verify): Generate structured Order Ticket JSON for explicit user review. Never auto-execute.
+    const stagedDraft = buildStagedOrderDraft({
+      symbol,
+      signal: fc.signal,
+      consensus: moa.consensus,
+      brokerExchange: store.botAccount.exchange,
+    });
+    store.stagedDrafts.unshift(stagedDraft);
+    if (store.stagedDrafts.length > 40) store.stagedDrafts.pop();
+
+    res.json({
+      symbol,
+      signal: fc.signal,
+      ...moa,
+      stagedDraft,
+      billing: getBillingSnapshot(),
+    });
   } catch (err: any) {
     res.status(400).json({ detail: err?.message || 'Agent analysis failed' });
   }
@@ -443,11 +508,19 @@ apiRouter.post('/bot/stop', (req, res) => {
 });
 
 apiRouter.post('/bot/step', async (req, res) => {
+  const charge = chargeAiUsage('Paper Simulator Evaluation', store.botAccount.symbol, AGENT_ANALYSIS_COST_USD);
+  if (!charge.ok) {
+    return res.status(402).json({
+      code: charge.code,
+      detail: charge.detail,
+      billing: getBillingSnapshot(),
+    });
+  }
   try {
     const result = await evaluateBotStep();
-    res.json(result);
+    res.json({ ...result, billing: getBillingSnapshot() });
   } catch (err: any) {
-    res.status(400).json({ detail: err?.message || 'Bot step evaluation failed' });
+    res.status(400).json({ detail: err?.message || 'Evaluation step failed' });
   }
 });
 
@@ -596,25 +669,53 @@ apiRouter.get('/connections', (req, res) => {
       created_at: c.created_at,
     };
   });
-  res.json({ connections: out });
+  res.json({ connections: out, manualBrokerMode: store.manualBrokerMode });
+});
+
+apiRouter.post('/connections/manual', (req, res) => {
+  store.manualBrokerMode = req.body?.enabled !== false;
+  res.json({
+    status: 'saved',
+    manualBrokerMode: store.manualBrokerMode,
+    policy: 'no_api_key_no_password',
+  });
 });
 
 apiRouter.post('/connections', (req, res) => {
-  const { exchange, credentials } = req.body;
+  const { exchange, credentials } = req.body || {};
   if (!EXCHANGES_CONFIG[exchange]) {
-    return res.status(400).json({ detail: 'Unsupported exchange' });
+    return res.status(400).json({ detail: 'Unsupported broker or exchange' });
   }
-  const required = EXCHANGES_CONFIG[exchange].fields.map((f: any) => f.key);
-  if (required.some((k: string) => !credentials?.[k])) {
-    return res.status(400).json({ detail: 'Missing required credential fields' });
+  if (!credentials || typeof credentials !== 'object') {
+    return res.status(400).json({ detail: 'Scoped API key credentials are required' });
+  }
+
+  // Zero-password policy: reject any password/username/login fields explicitly
+  const allKeys = [...Object.keys(req.body || {}), ...Object.keys(credentials)];
+  for (const k of allKeys) {
+    if (FORBIDDEN_CREDENTIAL_KEYS.has(k.toLowerCase())) {
+      return res.status(400).json({
+        detail: 'Zero-password policy: MOOLA never accepts brokerage usernames or passwords. Provide scoped API keys only.',
+      });
+    }
+  }
+
+  const allowedKeys = new Set<string>(EXCHANGES_CONFIG[exchange].fields.map((f: any) => f.key));
+  const sanitized: Record<string, string> = {};
+  for (const key of allowedKeys) {
+    const val = String(credentials[key] || '').trim();
+    if (!val) {
+      return res.status(400).json({ detail: `Missing required scoped field: ${key}` });
+    }
+    sanitized[key] = val;
   }
 
   store.connections.set(exchange, {
     exchange,
-    credentials,
+    credentials: sanitized,
     created_at: new Date().toISOString(),
   });
-  res.json({ exchange, status: 'saved' });
+  res.json({ exchange, status: 'saved', policy: 'scoped_api_key_only' });
 });
 
 apiRouter.delete('/connections/:exchange', (req, res) => {
@@ -677,19 +778,25 @@ apiRouter.get('/discord', (req, res) => {
 });
 
 apiRouter.post('/discord', (req, res) => {
-  const { webhook_url, enabled, events, min_confidence } = req.body;
-  if (webhook_url && !webhook_url.startsWith('https://')) {
-    return res.status(400).json({ detail: 'Webhook URL must start with https://' });
+  const { webhook_url, enabled, events, min_confidence } = req.body || {};
+  if (webhook_url && !isValidDiscordWebhookUrl(String(webhook_url).trim())) {
+    return res.status(400).json({
+      detail: 'Webhook URL must be a valid https://discord.com/api/webhooks/... URL',
+    });
   }
 
   const s = store.discordSettings;
   s.enabled = Boolean(enabled);
-  s.events = events || { signals: true, digest: true };
-  s.min_confidence = parseInt(String(min_confidence || 60), 10);
+  s.events = {
+    signals: events?.signals ?? true,
+    digest: events?.digest ?? true,
+  };
+  s.min_confidence = Math.max(10, Math.min(99, parseInt(String(min_confidence || 60), 10) || 60));
 
   if (webhook_url) {
-    s.webhook = webhook_url;
-    s.webhook_masked = maskSecret(webhook_url);
+    const cleanUrl = String(webhook_url).trim();
+    s.webhook = cleanUrl;
+    s.webhook_masked = maskSecret(cleanUrl);
   }
 
   res.json({ status: 'saved', enabled: s.enabled });
@@ -753,6 +860,154 @@ apiRouter.delete('/watchlist/:symbol', (req, res) => {
   const sym = req.params.symbol.toUpperCase();
   store.watchlist = store.watchlist.filter((w) => w.symbol !== sym);
   res.json({ symbol: sym, status: 'removed' });
+});
+
+// ---------- Subscription, Metered API Spend & Renewal-Aware Upgrade ----------
+apiRouter.get('/billing', (req, res) => {
+  res.json(getBillingSnapshot());
+});
+
+apiRouter.post('/billing/topup', (req, res) => {
+  const sub = store.subscription;
+  const packUsd = PLANS[sub.plan].topUpPackUsd;
+  sub.creditRemainingUsd = Number((sub.creditRemainingUsd + packUsd).toFixed(2));
+  sub.topUpCreditsAddedUsd = Number((sub.topUpCreditsAddedUsd + packUsd).toFixed(2));
+  sub.topUpCountThisCycle += 1;
+  res.json({
+    status: 'topup_added',
+    addedUsd: packUsd,
+    billing: getBillingSnapshot(),
+  });
+});
+
+apiRouter.post('/billing/upgrade', (req, res) => {
+  const targetPlan = String(req.body?.plan || 'pro') as PlanTier;
+  const effective = String(req.body?.effective || 'now');
+
+  if (targetPlan !== 'starter' && targetPlan !== 'pro') {
+    return res.status(400).json({ detail: 'Invalid subscription tier' });
+  }
+
+  const sub = store.subscription;
+  if (effective === 'next_renewal') {
+    sub.scheduledNextPlan = targetPlan;
+    return res.json({
+      status: 'scheduled_for_renewal',
+      scheduledNextPlan: targetPlan,
+      billing: getBillingSnapshot(),
+    });
+  }
+
+  const def = PLANS[targetPlan];
+  const creditDelta = Math.max(0, def.includedCreditUsd - sub.includedCreditUsd);
+  sub.plan = targetPlan;
+  sub.monthlyPriceUsd = def.monthlyPriceUsd;
+  sub.includedCreditUsd = def.includedCreditUsd;
+  sub.creditRemainingUsd = Number((sub.creditRemainingUsd + creditDelta).toFixed(2));
+  sub.scheduledNextPlan = null;
+
+  res.json({
+    status: 'plan_updated',
+    plan: targetPlan,
+    billing: getBillingSnapshot(),
+  });
+});
+
+apiRouter.post('/billing/simulate', (req, res) => {
+  const sub = store.subscription;
+  if (typeof req.body?.daysUntilRenewal === 'number') {
+    const clampedDays = Math.max(1, Math.min(30, Math.round(req.body.daysUntilRenewal)));
+    sub.renewsAt = new Date(Date.now() + clampedDays * 24 * 60 * 60 * 1000).toISOString();
+  }
+  if (typeof req.body?.creditRemainingUsd === 'number') {
+    sub.creditRemainingUsd = Number(Math.max(0, Math.min(200, req.body.creditRemainingUsd)).toFixed(2));
+  }
+  res.json({ status: 'updated', billing: getBillingSnapshot() });
+});
+
+// ---------- Staged Trade Drafts (Mode 1: Draft & Verify) & Daily Schedule Stub (Mode 2) ----------
+apiRouter.get('/drafts', (req, res) => {
+  res.json({
+    executionMode: 'draft_and_verify',
+    drafts: store.stagedDrafts,
+    dailySchedule: store.dailySchedule,
+  });
+});
+
+apiRouter.post('/drafts/:id/confirm', (req, res) => {
+  const draft = store.stagedDrafts.find((d) => d.id === req.params.id);
+  if (!draft) {
+    return res.status(404).json({ detail: 'Staged trade draft not found' });
+  }
+  if (req.body?.confirmed !== true) {
+    return res.status(400).json({
+      detail: 'Explicit user confirmation is required before submitting or approving a staged trade draft.',
+    });
+  }
+
+  const mode = req.body?.mode === 'broker' ? 'broker' : 'paper';
+  if (typeof req.body?.qty === 'number' && req.body.qty > 0) draft.qty = req.body.qty;
+  if (req.body?.orderType === 'MARKET' || req.body?.orderType === 'LIMIT') {
+    draft.orderType = req.body.orderType;
+  }
+  if (typeof req.body?.limitPrice === 'number' && req.body.limitPrice > 0) {
+    draft.limitPrice = req.body.limitPrice;
+  }
+  if (typeof req.body?.stopLoss === 'number' && req.body.stopLoss > 0) {
+    draft.stopLoss = req.body.stopLoss;
+  }
+  if (typeof req.body?.takeProfit === 'number' && req.body.takeProfit > 0) {
+    draft.takeProfit = req.body.takeProfit;
+  }
+
+  if (mode === 'broker') {
+    const exchange = String(req.body?.exchange || store.botAccount.exchange || '');
+    if (!exchange || !store.connections.has(exchange)) {
+      return res.status(400).json({
+        detail: 'Connect a scoped brokerage API key before submitting a live draft.',
+      });
+    }
+    draft.brokerExchange = exchange;
+    draft.status = 'submitted_broker';
+    draft.approvedAt = new Date().toISOString();
+    return res.json({
+      status: 'submitted_broker',
+      message: `User-approved execution ticket queued via scoped ${EXCHANGES_CONFIG[exchange]?.name || exchange} API key.`,
+      draft,
+    });
+  }
+
+  draft.status = 'approved_paper';
+  draft.approvedAt = new Date().toISOString();
+  res.json({
+    status: 'approved_paper',
+    message: 'Staged trade draft approved for Paper review / manual broker entry.',
+    draft,
+  });
+});
+
+apiRouter.post('/drafts/:id/dismiss', (req, res) => {
+  const draft = store.stagedDrafts.find((d) => d.id === req.params.id);
+  if (!draft) {
+    return res.status(404).json({ detail: 'Staged trade draft not found' });
+  }
+  draft.status = 'dismissed';
+  res.json({ status: 'dismissed', draft });
+});
+
+apiRouter.get('/execution/schedule', (req, res) => {
+  res.json({
+    activeMode: 'draft_and_verify',
+    dailySchedule: store.dailySchedule,
+  });
+});
+
+apiRouter.post('/execution/schedule', (req, res) => {
+  res.status(403).json({
+    code: 'FEATURE_FLAGGED_ROADMAP',
+    detail: 'Daily Scheduled Mode (1x/day evaluation to minimize API cost) is currently feature-flagged for a future release. Mode 1 (Draft & Verify) remains active.',
+    dailySchedule: store.dailySchedule,
+  });
 });
 
 app.use('/api', apiRouter);

@@ -1,5 +1,16 @@
 import React, { useState, useEffect } from "react";
-import { KeyRound, CheckCircle2, Trash2, Send, Bell, ExternalLink } from "lucide-react";
+import {
+  KeyRound,
+  CheckCircle2,
+  Trash2,
+  Send,
+  Bell,
+  ExternalLink,
+  ShieldCheck,
+  Clock,
+  FileCheck2,
+  ClipboardCopy,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
   getExchanges,
@@ -7,18 +18,21 @@ import {
   saveConnection,
   deleteConnection,
   testConnection,
-  getBot,
-  setBotMode,
+  setManualBrokerMode,
+  getExecutionSchedule,
   getDiscord,
   saveDiscord,
   deleteDiscord,
   testDiscord,
 } from "@/lib/api";
 
-export default function ConnectPanel() {
+const MANUAL_BROKER_ID = "manual";
+
+export default function ConnectPanel({ onConnectionsChanged, onManualBrokerChanged }) {
   const [exchanges, setExchanges] = useState([]);
   const [connections, setConnections] = useState([]);
-  const [botAccount, setBotAccount] = useState(null);
+  const [manualActive, setManualActive] = useState(false);
+  const [dailySchedule, setDailySchedule] = useState(null);
   const [selectedEx, setSelectedEx] = useState("alpaca");
   const [creds, setCreds] = useState({});
   const [savingEx, setSavingEx] = useState(false);
@@ -36,16 +50,27 @@ export default function ConnectPanel() {
 
   const loadAll = async () => {
     try {
-      const [exRes, connRes, botRes, discRes] = await Promise.all([
+      const [exRes, connRes, schedRes, discRes] = await Promise.all([
         getExchanges(),
         getConnections(),
-        getBot(),
+        getExecutionSchedule(),
         getDiscord(),
       ]);
       setExchanges(exRes.exchanges || []);
-      setConnections(connRes.connections || []);
-      setBotAccount(botRes.account || null);
-      setDiscord(discRes);
+      const conns = connRes.connections || [];
+      setConnections(conns);
+      const isManual = Boolean(connRes.manualBrokerMode);
+      setManualActive(isManual);
+      if (onConnectionsChanged) onConnectionsChanged(conns);
+      if (onManualBrokerChanged) onManualBrokerChanged(isManual);
+      setDailySchedule(schedRes.dailySchedule || null);
+      setDiscord({
+        ...discRes,
+        events: {
+          signals: discRes.events?.signals ?? true,
+          digest: discRes.events?.digest ?? true,
+        },
+      });
     } catch {
       toast.error("Failed to load connection settings");
     }
@@ -58,16 +83,35 @@ export default function ConnectPanel() {
   const currentMeta = exchanges.find((e) => e.id === selectedEx);
   const existingConn = connections.find((c) => c.exchange === selectedEx);
 
+  const handleToggleManualMode = async (enabled) => {
+    setSavingEx(true);
+    try {
+      const res = await setManualBrokerMode(enabled);
+      const nextVal = Boolean(res.manualBrokerMode);
+      setManualActive(nextVal);
+      if (onManualBrokerChanged) onManualBrokerChanged(nextVal);
+      toast.success(
+        nextVal
+          ? "Manual / Any Broker mode active — one-click copy buttons enabled on Staged Trade Drafts"
+          : "Disabled Manual / Any Broker mode",
+      );
+    } catch {
+      toast.error("Could not update Manual Broker mode");
+    } finally {
+      setSavingEx(false);
+    }
+  };
+
   const handleSaveExchange = async (e) => {
     e.preventDefault();
     setSavingEx(true);
     try {
       await saveConnection(selectedEx, creds);
       setCreds({});
-      toast.success(`Saved ${currentMeta?.name || selectedEx} credentials`);
+      toast.success(`Saved scoped ${currentMeta?.name || selectedEx} API keys`);
       await loadAll();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Failed to save credentials");
+      toast.error(err?.response?.data?.detail || "Failed to save scoped API keys");
     } finally {
       setSavingEx(false);
     }
@@ -76,7 +120,7 @@ export default function ConnectPanel() {
   const handleTestExchange = async (exId) => {
     try {
       const res = await testConnection(exId);
-      toast.success(res.message || "Connection verified");
+      toast.success(res.message || "Scoped API key connection verified");
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Connection test failed");
     }
@@ -85,20 +129,10 @@ export default function ConnectPanel() {
   const handleDeleteExchange = async (exId) => {
     try {
       await deleteConnection(exId);
-      toast.success(`Removed ${exId} connection`);
+      toast.success(`Removed ${exId} scoped API key`);
       await loadAll();
     } catch {
       toast.error("Failed to remove connection");
-    }
-  };
-
-  const handleModeSwitch = async (mode, exchange = null) => {
-    try {
-      await setBotMode(mode, exchange);
-      toast.success(mode === "live" ? `Switched bot routing to LIVE (${exchange})` : "Switched bot to PAPER mode");
-      await loadAll();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not change trading mode");
     }
   };
 
@@ -143,46 +177,81 @@ export default function ConnectPanel() {
 
   return (
     <div className="space-y-6" data-testid="connect-panel">
-      {/* Paper vs Live Routing */}
-      {botAccount && (
-        <div className="border border-gray-200 bg-white p-6 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold text-gray-900">Execution Routing Mode</h2>
-            <p className="text-xs text-gray-500 mt-1">
-              Default is Paper mode with zero capital risk. Connect an exchange below before enabling Live mirror routing.
+      {/* Execution Modes (Mode 1 Active vs Mode 2 Feature-Flagged Roadmap) */}
+      <div className="border border-gray-200 bg-white">
+        <div className="px-6 py-4 border-b border-gray-200">
+          <h2 className="text-lg font-semibold text-gray-950">Execution Modes</h2>
+          <p className="text-xs text-gray-500 mt-1">
+            MOOLA never executes live orders without your review. Funds remain 100% in your own brokerage custody at all times.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-gray-200">
+          {/* Mode 1: Active & Default */}
+          <div className="p-6 bg-white" data-testid="execution-mode-1">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="w-4 h-4 text-slate-900" />
+                <h3 className="text-sm font-semibold text-gray-950">
+                  Mode 1 — Draft &amp; Verify (User Executes)
+                </h3>
+              </div>
+              <span className="text-xs font-mono font-semibold text-emerald-700">
+                DEFAULT · ACTIVE
+              </span>
+            </div>
+            <p className="text-xs text-gray-600 leading-relaxed">
+              After Kronos forecasting and 3-agent consensus, MOOLA builds a structured Order Ticket JSON (symbol, side, qty, orderType, limitPrice, stopLoss, takeProfit, rationale) as a{" "}
+              <strong>Staged Trade Draft — Ready for Your Review</strong>. Submission or manual entry requires your explicit confirmation.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleModeSwitch("paper")}
-              className={`px-4 py-2 text-xs font-semibold rounded-sm border transition-colors ${
-                botAccount.trading_mode === "paper"
-                  ? "bg-slate-900 text-white border-slate-900"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-              data-testid="mode-paper-btn"
-            >
-              Paper Mode
-            </button>
-            <button
-              type="button"
-              disabled={connections.length === 0}
-              onClick={() => handleModeSwitch("live", connections[0]?.exchange)}
-              className={`px-4 py-2 text-xs font-semibold rounded-sm border transition-colors disabled:opacity-40 ${
-                botAccount.trading_mode === "live"
-                  ? "bg-emerald-700 text-white border-emerald-700"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-              data-testid="mode-live-btn"
-            >
-              Live Mode {botAccount.exchange ? `(${botAccount.exchange})` : ""}
-            </button>
+
+          {/* Mode 2: Feature-Flagged Future Roadmap */}
+          <div className="p-6 bg-gray-50/70" data-testid="execution-mode-2">
+            <div className="flex items-center justify-between gap-3 mb-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Clock className="w-4 h-4 text-gray-500 shrink-0" />
+                <h3 className="text-sm font-semibold text-gray-700 truncate">
+                  Mode 2 — Daily Batch Auto-Pilot
+                </h3>
+              </div>
+              <span className="text-[11px] font-mono text-gray-500 whitespace-nowrap shrink-0">
+                COMING SOON
+              </span>
+            </div>
+
+            <label className="mt-3 flex items-center justify-between gap-3 p-3 border border-gray-200 bg-white opacity-75 cursor-not-allowed">
+              <span className="text-xs font-medium text-gray-700">
+                Daily Scheduled Mode (1x/day evaluation to minimize API cost)
+              </span>
+              <input
+                type="checkbox"
+                disabled
+                checked={false}
+                readOnly
+                className="w-4 h-4 accent-slate-900 cursor-not-allowed"
+                data-testid="daily-scheduled-mode-toggle"
+              />
+            </label>
+
+            <p className="text-[11px] text-gray-500 mt-2.5 font-mono">
+              Roadmap schema: frequency={dailySchedule?.frequency || "DAILY_1X"} · runAtUtc=
+              {dailySchedule?.runAtUtc || "14:30"} · maxDailySpend=$
+              {(dailySchedule?.maxDailyApiSpendUsd ?? 1.5).toFixed(2)} (no continuous polling)
+            </p>
           </div>
         </div>
-      )}
+      </div>
 
-      {/* Exchange Connections Grid */}
+      {/* Zero-Password Policy Callout */}
+      <div className="border border-gray-200 bg-gray-50 px-5 py-3.5 flex items-center gap-3 text-xs text-gray-700">
+        <ShieldCheck className="w-4 h-4 text-slate-900 shrink-0" />
+        <span>
+          <strong>Zero-Password Brokerage Policy:</strong> MOOLA never requests, accepts, or stores brokerage usernames or passwords. Use trade-scoped API keys for direct venues, or select <strong>Manual / Any Broker</strong> for zero-key copy/paste execution.
+        </span>
+      </div>
+
+      {/* Broker & Exchange Connections Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 border border-gray-200 bg-white">
         {/* Venue Selector */}
         <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-gray-200 bg-gray-50/50">
@@ -217,107 +286,212 @@ export default function ConnectPanel() {
                   </div>
                   {connected && (
                     <span className={`text-[11px] font-mono ${active ? "text-emerald-300" : "text-emerald-700"}`}>
-                      Connected
+                      Key Saved
                     </span>
                   )}
                 </button>
               );
             })}
+
+            {/* Fifth Option: Manual / Any Broker */}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedEx(MANUAL_BROKER_ID);
+                setCreds({});
+              }}
+              className={`w-full px-5 py-3.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                selectedEx === MANUAL_BROKER_ID
+                  ? "bg-slate-900 text-white"
+                  : "bg-white hover:bg-gray-100 text-gray-900"
+              }`}
+              data-testid="exchange-tab-manual"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold leading-snug">
+                  Manual / Any Broker (Schwab, E*TRADE, Fidelity, Edward Jones)
+                </div>
+                <div
+                  className={`text-[11px] mt-0.5 ${
+                    selectedEx === MANUAL_BROKER_ID ? "text-slate-300" : "text-gray-500"
+                  }`}
+                >
+                  No API keys · No passwords · Copy/paste ticket
+                </div>
+              </div>
+              {manualActive && (
+                <span
+                  className={`text-[11px] font-mono shrink-0 ${
+                    selectedEx === MANUAL_BROKER_ID ? "text-emerald-300" : "text-emerald-700"
+                  }`}
+                >
+                  Active
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Venue Setup Form & Security Guide */}
+        {/* Venue Setup Form OR Manual / Any Broker Configuration */}
         <div className="lg:col-span-8 p-6">
-          {currentMeta && (
-            <div className="space-y-5">
-              <div className="flex items-center justify-between">
+          {selectedEx === MANUAL_BROKER_ID ? (
+            <div className="space-y-5" data-testid="manual-broker-panel">
+              <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h3 className="text-base font-semibold text-gray-900">{currentMeta.name}</h3>
-                  <p className="text-xs text-gray-500">{currentMeta.assets} · Trade-only permissions recommended</p>
+                  <h3 className="text-base font-semibold text-gray-950">
+                    Manual / Any Broker (Schwab, E*TRADE, Fidelity, Edward Jones)
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Zero API keys and zero passwords required. Paste each staged order ticket field directly into your preferred brokerage app.
+                  </p>
                 </div>
-                <a
-                  href={currentMeta.docs_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
-                >
-                  <span>API Portal</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                <ClipboardCopy className="w-5 h-5 text-slate-900 shrink-0" />
               </div>
 
-              {existingConn && (
-                <div className="p-4 bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs">
-                    <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                      <span>Credentials stored (masked)</span>
-                    </div>
-                    <div className="font-mono text-[11px] text-emerald-800 mt-1">
-                      {Object.entries(existingConn.masked || {})
-                        .map(([k, v]) => `${k}: ${v}`)
-                        .join(" · ")}
-                    </div>
+              <div
+                className={`p-4 border flex flex-wrap items-center justify-between gap-3 ${
+                  manualActive
+                    ? "bg-emerald-50/70 border-emerald-200"
+                    : "bg-gray-50 border-gray-200"
+                }`}
+              >
+                <div className="text-xs">
+                  <div className="font-semibold text-gray-950 flex items-center gap-1.5">
+                    {manualActive && <CheckCircle2 className="w-4 h-4 text-emerald-700" />}
+                    <span>
+                      {manualActive
+                        ? "Manual / Any Broker Mode is Active"
+                        : "Enable Manual / Any Broker Mode"}
+                    </span>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleTestExchange(existingConn.exchange)}
-                      className="px-3 py-1.5 bg-white border border-emerald-300 text-emerald-800 text-xs font-semibold rounded-sm hover:bg-emerald-100 transition-colors"
-                      data-testid={`test-exchange-${existingConn.exchange}`}
-                    >
-                      Test Connection
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteExchange(existingConn.exchange)}
-                      className="p-1.5 border border-red-200 bg-white text-red-600 hover:bg-red-50 rounded-sm transition-colors"
-                      aria-label="Remove connection"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <p className="text-gray-600 mt-1">
+                    Configures Staged Trade Drafts to display clean one-click copy buttons for Symbol, Side, Quantity, Order Type, Limit Price, Stop-Loss, Take-Profit, and Rationale.
+                  </p>
                 </div>
-              )}
 
-              <form onSubmit={handleSaveExchange} className="space-y-3">
-                {currentMeta.fields.map((f) => (
-                  <div key={f.key}>
-                    <label className="block text-xs font-medium text-gray-700 mb-1">
-                      {f.label}
-                    </label>
-                    <input
-                      type={f.secret ? "password" : "text"}
-                      required
-                      value={creds[f.key] || ""}
-                      onChange={(e) => setCreds({ ...creds, [f.key]: e.target.value })}
-                      placeholder={`Enter ${f.label}`}
-                      className="w-full px-3 py-2 text-xs font-mono border border-gray-300 rounded-sm focus:outline-none focus:ring-1 focus:ring-slate-900"
-                      data-testid={`exchange-input-${f.key}`}
-                    />
-                  </div>
-                ))}
                 <button
-                  type="submit"
+                  type="button"
                   disabled={savingEx}
-                  className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-sm hover:bg-slate-800 disabled:opacity-60 transition-colors"
-                  data-testid="save-exchange-btn"
+                  onClick={() => handleToggleManualMode(!manualActive)}
+                  className={`px-4 py-2 text-xs font-semibold rounded-sm transition-colors whitespace-nowrap ${
+                    manualActive
+                      ? "border border-gray-300 bg-white text-gray-800 hover:bg-gray-100"
+                      : "bg-slate-950 text-white hover:bg-slate-800"
+                  }`}
+                  data-testid="toggle-manual-broker-btn"
                 >
-                  {savingEx ? "Saving…" : `Save ${currentMeta.name} Keys`}
+                  {manualActive ? "Disable Manual Copy Layout" : "Use Manual / Any Broker"}
                 </button>
-              </form>
+              </div>
 
-              <div className="pt-4 border-t border-gray-200">
+              <div className="pt-2 border-t border-gray-200">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mb-2">
-                  Safe Setup Checklist
+                  How Manual Draft &amp; Verify Works
                 </div>
                 <ol className="list-decimal list-inside space-y-1.5 text-xs text-gray-600">
-                  {(currentMeta.guide || []).map((step, i) => (
-                    <li key={i}>{step}</li>
-                  ))}
+                  <li>Run a Kronos forecast and 3-agent research consensus on any stock, ETF, index, or crypto asset.</li>
+                  <li>Inspect the pre-filled Staged Trade Draft and adjust Quantity, Limit Price, Stop-Loss, or Take-Profit if needed.</li>
+                  <li>Use the one-click copy button next to each field to paste directly into Schwab, E*TRADE, Fidelity, Edward Jones, or any other broker.</li>
+                  <li>Set your price alerts and stop-loss notifications directly inside your brokerage app.</li>
                 </ol>
               </div>
             </div>
+          ) : (
+            currentMeta && (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-base font-semibold text-gray-900">{currentMeta.name}</h3>
+                    <p className="text-xs text-gray-500">
+                      {currentMeta.assets} · Scoped API key only (never brokerage login/password)
+                    </p>
+                  </div>
+                  <a
+                    href={currentMeta.docs_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline"
+                    data-testid={`exchange-portal-link-${currentMeta.id}`}
+                  >
+                    <span>API Portal</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                {existingConn && (
+                  <div className="p-4 bg-emerald-50/70 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs">
+                      <div className="font-semibold text-emerald-900 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-700" />
+                        <span>Scoped API key stored on server (masked)</span>
+                      </div>
+                      <div className="font-mono text-[11px] text-emerald-800 mt-1">
+                        {Object.entries(existingConn.masked || {})
+                          .map(([k, v]) => `${k}: ${v}`)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleTestExchange(existingConn.exchange)}
+                        className="px-3 py-1.5 bg-white border border-emerald-300 text-emerald-800 text-xs font-semibold rounded-sm hover:bg-emerald-100 transition-colors"
+                        data-testid={`test-exchange-${existingConn.exchange}`}
+                      >
+                        Test Key
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteExchange(existingConn.exchange)}
+                        className="p-1.5 border border-red-200 bg-white text-red-600 hover:bg-red-50 rounded-sm transition-colors"
+                        aria-label="Remove connection"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={handleSaveExchange} className="space-y-3">
+                  {currentMeta.fields.map((f) => (
+                    <div key={f.key}>
+                      <label className="block text-xs font-medium text-gray-700 mb-1">
+                        {f.label}
+                      </label>
+                      <input
+                        type={f.secret ? "password" : "text"}
+                        required
+                        autoComplete="off"
+                        value={creds[f.key] || ""}
+                        onChange={(e) => setCreds({ ...creds, [f.key]: e.target.value })}
+                        placeholder={`Paste ${f.label} (no account passwords)`}
+                        className="w-full px-3 py-2 text-xs font-mono border border-gray-300 rounded-sm focus:outline-none focus:ring-1 focus:ring-slate-900"
+                        data-testid={`exchange-input-${f.key}`}
+                      />
+                    </div>
+                  ))}
+                  <button
+                    type="submit"
+                    disabled={savingEx}
+                    className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-sm hover:bg-slate-800 disabled:opacity-60 transition-colors"
+                    data-testid="save-exchange-btn"
+                  >
+                    {savingEx ? "Saving…" : `Save Scoped ${currentMeta.name} Key`}
+                  </button>
+                </form>
+
+                <div className="pt-4 border-t border-gray-200">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-500 mb-2">
+                    Safe Setup Checklist
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1.5 text-xs text-gray-600">
+                    {(currentMeta.guide || []).map((step, i) => (
+                      <li key={i}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              </div>
+            )
           )}
         </div>
       </div>
@@ -330,7 +504,7 @@ export default function ConnectPanel() {
             <div>
               <h3 className="text-sm font-semibold text-gray-900">Discord Webhook Alerts</h3>
               <p className="text-xs text-gray-500">
-                Push actionable BUY/SELL signals and Daily Signal Digests directly into your Discord channel.
+                Deliver research outputs and Daily Signal Digests directly into your Discord channel.
               </p>
             </div>
           </div>
